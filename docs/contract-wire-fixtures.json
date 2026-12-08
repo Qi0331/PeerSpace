@@ -1,0 +1,152 @@
+{
+  "note": "示例仅用于测试；token 为占位符，生产用 SecureRandom；每个真实调用使用独立 requestId。",
+  "discovery": {
+    "v": 1,
+    "type": "DISCOVERY",
+    "id": "00000000-0000-0000-0000-000000000001",
+    "name": "Laptop-A",
+    "port": 45455
+  },
+  "hello": {
+    "request": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "op": "HELLO",
+      "fromId": "00000000-0000-0000-0000-000000000001",
+      "fromName": "Laptop-A",
+      "replyPort": 45455,
+      "payloadLength": 0,
+      "body": {}
+    },
+    "response": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "ok": true,
+      "error": null,
+      "message": "",
+      "payloadLength": 0,
+      "body": {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "name": "Laptop-B",
+        "port": 45455
+      }
+    },
+    "compactRequestFrameHex": "000000bb7b2276223a312c22726571756573744964223a2230303030303030302d303030302d303030302d303030302d303030303030303030303130222c226f70223a2248454c4c4f222c2266726f6d4964223a2230303030303030302d303030302d303030302d303030302d303030303030303030303031222c2266726f6d4e616d65223a224c6170746f702d41222c227265706c79506f7274223a34353435352c227061796c6f61644c656e677468223a302c22626f6479223a7b7d7d"
+  },
+  "manifest": {
+    "request": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "op": "GET_MANIFEST",
+      "fromId": "00000000-0000-0000-0000-000000000001",
+      "fromName": "Laptop-A",
+      "replyPort": 45455,
+      "payloadLength": 0,
+      "body": {
+        "source": {
+          "kind": "SHARE",
+          "id": "00000000-0000-0000-0000-000000000020",
+          "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    "response": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "ok": true,
+      "error": null,
+      "message": "",
+      "payloadLength": 0,
+      "body": {
+        "sourceId": "00000000-0000-0000-0000-000000000020",
+        "rootName": "root",
+        "directory": true,
+        "revision": "3b2d0d67975f3c3f79bc991acb0b39a370053629f1c906f1b5dea7346c18ca3f",
+        "entries": [
+          {
+            "path": "a.txt",
+            "kind": "FILE",
+            "size": 3,
+            "modifiedAt": 0,
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "blockHashes": [
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "block": {
+    "request": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "op": "GET_BLOCK",
+      "fromId": "00000000-0000-0000-0000-000000000001",
+      "fromName": "Laptop-A",
+      "replyPort": 45455,
+      "payloadLength": 0,
+      "body": {
+        "source": {
+          "kind": "SHARE",
+          "id": "00000000-0000-0000-0000-000000000020",
+          "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        "revision": "3b2d0d67975f3c3f79bc991acb0b39a370053629f1c906f1b5dea7346c18ca3f",
+        "path": "a.txt",
+        "index": 0
+      }
+    },
+    "response": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "ok": true,
+      "error": null,
+      "message": "",
+      "payloadLength": 3,
+      "body": {
+        "index": 0,
+        "size": 3,
+        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      }
+    },
+    "payloadHex": "616263"
+  },
+  "accessPending": {
+    "request": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "op": "ACCESS_REQUEST",
+      "fromId": "00000000-0000-0000-0000-000000000001",
+      "fromName": "Laptop-A",
+      "replyPort": 45455,
+      "payloadLength": 0,
+      "body": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "resourceId": "00000000-0000-0000-0000-000000000020",
+        "purpose": "SUBSCRIBE"
+      }
+    },
+    "response": {
+      "v": 1,
+      "requestId": "00000000-0000-0000-0000-000000000010",
+      "ok": true,
+      "error": null,
+      "message": "",
+      "payloadLength": 0,
+      "body": {
+        "decision": "PENDING",
+        "source": null
+      }
+    }
+  },
+  "error": {
+    "v": 1,
+    "requestId": "00000000-0000-0000-0000-000000000010",
+    "ok": false,
+    "error": "NOT_AUTHORIZED",
+    "message": "未获访问授权",
+    "payloadLength": 0,
+    "body": {}
+  }
+}

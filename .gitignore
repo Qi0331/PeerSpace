@@ -1,0 +1,22 @@
+/target/
+/.idea/
+*.iml
+/.vscode/
+/data/
+/test-data/
+*.db
+*.db-wal
+*.db-shm
+*.part
+*.log
+.DS_Store
+/.project
+/.classpath
+/.settings/
+# local secrets and signing material — never commit
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
