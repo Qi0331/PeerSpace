@@ -12,6 +12,11 @@ import java.nio.charset.StandardCharsets;
 /** Bounded framing primitives; envelope and operation rules must also be checked by callers. */
 final class Frames {
     record Frame(JsonObject envelope, byte[] payload) {}
+    static final class InvalidPayload extends IOException {
+        final JsonObject envelope;
+        final boolean limit;
+        InvalidPayload(JsonObject envelope, boolean limit, Throwable cause) { super("Invalid payload", cause); this.envelope = envelope; this.limit = limit; }
+    }
 
     static Frame read(InputStream stream) throws IOException {
         DataInputStream in = new DataInputStream(stream);
@@ -25,11 +30,13 @@ final class Frames {
             JsonObject envelope = JsonCodec.object(text);
             var value = envelope.get("payloadLength");
             if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()
-                    || !value.toString().matches("0|[1-9][0-9]*")) throw new IOException("Invalid payload length");
-            long payloadLength = Long.parseLong(value.toString());
-            if (payloadLength > Contracts.BLOCK_BYTES) throw new IOException("Payload too large");
+                    || !value.toString().matches("0|[1-9][0-9]*")) throw new InvalidPayload(envelope, false, null);
+            long payloadLength;
+            try { payloadLength = Long.parseLong(value.toString()); }
+            catch (NumberFormatException e) { throw new InvalidPayload(envelope, true, e); }
+            if (payloadLength > Contracts.BLOCK_BYTES) throw new InvalidPayload(envelope, true, null);
             byte[] payload = new byte[(int) payloadLength];
-            in.readFully(payload);
+            try { in.readFully(payload); } catch (EOFException e) { throw new InvalidPayload(envelope, false, e); }
             return new Frame(envelope, payload);
         } catch (JsonParseException | CharacterCodingException | NumberFormatException e) {
             throw new IOException("Invalid frame", e);

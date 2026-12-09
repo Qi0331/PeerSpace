@@ -41,7 +41,7 @@ final class Envelopes {
             UUID fromId = JsonCodec.uuid(string(j, "fromId"));
             String name = string(j, "fromName");
             int port = integer(j, "replyPort");
-            if (name.isBlank() || port < 1 || port > 65535 || frame.payload().length != 0)
+            if (name.isBlank() || name.chars().anyMatch(Character::isISOControl) || port < 1 || port > 65535 || frame.payload().length != 0)
                 throw new IllegalArgumentException("Invalid sender or payload");
             return new Request(id, op, fromId, name, port, body(j));
         } catch (RuntimeException e) { throw new IOException("Invalid request envelope", e); }

@@ -4,6 +4,8 @@ import com.peerspace.contract.Contracts.*;
 import com.peerspace.contract.ContractRules;
 import org.junit.jupiter.api.Test;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -11,6 +13,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TcpTransportTest {
     private static int freePort() throws Exception { try (var socket = new ServerSocket(0)) { return socket.getLocalPort(); } }
+    @Test void ordinaryReadTimeoutIsBounded() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0)) {
+            CountDownLatch release = new CountDownLatch(1);
+            try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+                Future<?> server = pool.submit(() -> {
+                    try (Socket ignored = listener.accept()) { release.await(20, TimeUnit.SECONDS); }
+                    catch (Exception e) { throw new RuntimeException(e); }
+                });
+                Peer local = new Peer(UUID.randomUUID(), "local", "127.0.0.1", freePort());
+                Peer remote = new Peer(UUID.randomUUID(), "remote", "127.0.0.1", listener.getLocalPort());
+                try (var transport = new TcpTransport(local.port(), new Router(), () -> local, p -> {})) {
+                    assertThrows(java.net.SocketTimeoutException.class, () -> transport.call(remote, Op.HELLO, "{}"));
+                } finally { release.countDown(); }
+                server.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
     @Test void independentPeersRouteAndRelease() throws Exception {
         int portA = freePort(), portB = freePort();
         Peer a = new Peer(UUID.randomUUID(), "甲", "127.0.0.1", portA);
@@ -30,10 +49,25 @@ class TcpTransportTest {
             assertArrayEquals(bytes, block.payload());
             assertEquals(ContractRules.sha256(bytes), codec.decode(block.bodyJson(), BlockReply.class).sha256());
             assertEquals(ErrorCode.NOT_FOUND, assertThrows(RpcFailure.class, () -> ta.call(b, Op.OFFER, "{}")).code());
+            try (Socket raw = new Socket("127.0.0.1", portB)) {
+                UUID requestId = UUID.randomUUID();
+                var envelope = Envelopes.request(requestId, Op.HELLO, a.id(), a.name(), a.port(), "{}");
+                envelope.addProperty("payloadLength", 1048577);
+                byte[] data = envelope.toString().getBytes(StandardCharsets.UTF_8);
+                var output = new DataOutputStream(raw.getOutputStream()); output.writeInt(data.length); output.write(data); output.flush();
+                var response = Envelopes.response(Frames.read(raw.getInputStream()), requestId, Op.HELLO);
+                assertEquals(ErrorCode.LIMIT_EXCEEDED, response.error());
+            }
             try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
                 var tasks = java.util.stream.IntStream.range(0, 32).<Callable<Boolean>>mapToObj(i -> () ->
                         codec.decode(ta.call(b, Op.HELLO, "{}").bodyJson(), Hello.class).id().equals(b.id())).toList();
                 for (var result : pool.invokeAll(tasks)) assertTrue(result.get());
+            }
+            try (Socket stalled = new Socket("127.0.0.1", portB)) {
+                stalled.getOutputStream().write(new byte[]{0, 0, 0, 100, '{'});
+                stalled.getOutputStream().flush();
+                tb.close(); tb.close();
+                assertThrows(java.io.IOException.class, () -> ta.call(b, Op.HELLO, "{}"));
             }
             ta.close(); ta.close();
         }

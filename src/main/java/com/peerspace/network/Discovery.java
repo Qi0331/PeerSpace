@@ -67,7 +67,7 @@ final class Discovery implements AutoCloseable {
                     || !j.get("port").toString().matches("[1-9][0-9]*")) return null;
             UUID id = JsonCodec.uuid(j.get("id").getAsString());
             String name = j.get("name").getAsString(); int port = Integer.parseInt(j.get("port").toString());
-            if (id.equals(self) || name.isBlank() || port > 65535) return null;
+            if (id.equals(self) || name.isBlank() || name.chars().anyMatch(Character::isISOControl) || port > 65535) return null;
             return new Peer(id, name, packet.getAddress().getHostAddress(), port);
         } catch (RuntimeException | IOException e) { return null; }
     }

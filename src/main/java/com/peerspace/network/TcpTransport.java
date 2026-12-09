@@ -53,7 +53,18 @@ final class TcpTransport implements RpcClient, AutoCloseable {
     private void serve(Socket socket) {
         try (socket) {
             socket.setSoTimeout(15_000);
-            Frames.Frame frame = Frames.read(socket.getInputStream());
+            Frames.Frame frame;
+            try { frame = Frames.read(socket.getInputStream()); }
+            catch (Frames.InvalidPayload e) {
+                try {
+                    UUID id = JsonCodec.uuid(e.envelope.get("requestId").getAsString());
+                    Frames.write(socket.getOutputStream(), Envelopes.response(id,
+                            e.limit ? ErrorCode.LIMIT_EXCEEDED : ErrorCode.BAD_REQUEST, "Invalid payload", "{}", 0), new byte[0]);
+                } catch (RuntimeException invalidId) {
+                    System.getLogger(getClass().getName()).log(System.Logger.Level.DEBUG, "Invalid request ID", invalidId);
+                }
+                return;
+            }
             UUID id;
             try { id = JsonCodec.uuid(frame.envelope().get("requestId").getAsString()); }
             catch (RuntimeException e) { return; }
@@ -107,7 +118,8 @@ final class TcpTransport implements RpcClient, AutoCloseable {
                 Frames.Frame frame = Frames.read(socket.getInputStream());
                 Envelopes.Response response = Envelopes.response(frame, id, op);
                 if (!response.ok()) throw new RpcFailure(response.error(), response.message());
-                activity.accept(peer);
+                // HELLO identity is not trusted until its response has been checked by the caller.
+                if (op != Op.HELLO) activity.accept(peer);
                 return new RpcReply(response.body(), frame.payload());
             } finally { sockets.remove(socket); }
         }
