@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+<VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.peerspace.ui.settings.SettingsController" spacing="12" maxWidth="620">
+    <Label text="设置" />
+    <Label text="设备名称" /><TextField fx:id="nameField" />
+    <Label text="默认下载目录" />
+    <HBox spacing="8"><TextField fx:id="directoryField" HBox.hgrow="ALWAYS" /><Button text="选择目录" onAction="#chooseDirectory" /></HBox>
+    <Label text="并发任务数量" /><Spinner fx:id="parallelism" editable="false" />
+    <CheckBox fx:id="autoSync" text="默认自动同步" />
+    <HBox spacing="8"><Button fx:id="saveButton" text="保存设置" onAction="#save" /><Label fx:id="feedback" wrapText="true" /></HBox>
+</VBox>
