@@ -29,13 +29,43 @@ final class JsonCodec implements Codec {
         try {
             JsonReader reader = new JsonReader(new StringReader(json));
             reader.setStrictness(Strictness.STRICT);
-            JsonElement element = JsonParser.parseReader(reader);
+            JsonElement element = readValue(reader, 0);
             if (!element.isJsonObject() || reader.peek() != JsonToken.END_DOCUMENT)
                 throw new JsonParseException("Expected one JSON object");
             return element.getAsJsonObject();
         } catch (java.io.IOException | IllegalStateException e) {
             throw new JsonParseException("Invalid JSON object", e);
         }
+    }
+
+    // Reject duplicate names: silently accepting the last value makes envelope validation ambiguous.
+    private static JsonElement readValue(JsonReader reader, int depth) throws java.io.IOException {
+        if (depth > 128) throw new JsonParseException("JSON nesting limit exceeded");
+        return switch (reader.peek()) {
+            case BEGIN_OBJECT -> {
+                JsonObject object = new JsonObject();
+                reader.beginObject();
+                while (reader.hasNext()) {
+                    String name = reader.nextName();
+                    if (object.has(name)) throw new JsonParseException("Duplicate JSON member: " + name);
+                    object.add(name, readValue(reader, depth + 1));
+                }
+                reader.endObject();
+                yield object;
+            }
+            case BEGIN_ARRAY -> {
+                JsonArray array = new JsonArray();
+                reader.beginArray();
+                while (reader.hasNext()) array.add(readValue(reader, depth + 1));
+                reader.endArray();
+                yield array;
+            }
+            case STRING -> new JsonPrimitive(reader.nextString());
+            case NUMBER -> JsonParser.parseString(reader.nextString());
+            case BOOLEAN -> new JsonPrimitive(reader.nextBoolean());
+            case NULL -> { reader.nextNull(); yield JsonNull.INSTANCE; }
+            default -> throw new JsonParseException("Invalid JSON value");
+        };
     }
 
     static UUID uuid(String value) {

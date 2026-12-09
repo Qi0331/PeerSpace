@@ -12,6 +12,25 @@ final class Envelopes {
     record Request(UUID id, Op op, UUID fromId, String fromName, int replyPort, String body) {}
     record Response(UUID id, boolean ok, ErrorCode error, String message, String body) {}
 
+    static JsonObject request(UUID id, Op op, UUID fromId, String name, int port, String body) {
+        JsonObject j = new JsonObject();
+        j.addProperty("v", PROTOCOL_VERSION); j.addProperty("requestId", id.toString());
+        j.addProperty("op", op.name()); j.addProperty("fromId", fromId.toString());
+        j.addProperty("fromName", name); j.addProperty("replyPort", port);
+        j.addProperty("payloadLength", 0); j.add("body", JsonCodec.object(body));
+        return j;
+    }
+
+    static JsonObject response(UUID id, ErrorCode error, String message, String body, int length) {
+        JsonObject j = new JsonObject();
+        j.addProperty("v", PROTOCOL_VERSION); j.addProperty("requestId", id.toString());
+        j.addProperty("ok", error == null);
+        if (error == null) j.add("error", JsonNull.INSTANCE); else j.addProperty("error", error.name());
+        j.addProperty("message", message); j.addProperty("payloadLength", length);
+        j.add("body", JsonCodec.object(body));
+        return j;
+    }
+
     static Request request(Frames.Frame frame) throws IOException {
         try {
             JsonObject j = frame.envelope();

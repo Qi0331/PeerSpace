@@ -44,6 +44,8 @@ class ProtocolPrimitivesTest {
         assertEquals("{}", codec.encode(new Empty()));
         assertThrows(RuntimeException.class, () -> codec.decode("[]", Empty.class));
         assertThrows(RuntimeException.class, () -> codec.decode("{} trailing", Empty.class));
+        assertThrows(RuntimeException.class, () -> codec.decode("{\"x\":1,\"x\":2}", Empty.class));
+        assertThrows(RuntimeException.class, () -> codec.decode("{\"x\":{\"y\":1,\"y\":2}}", Empty.class));
         assertThrows(RuntimeException.class, () -> codec.encode(new Settings("x", Path.of("secret"), 2, false)));
         assertThrows(IllegalArgumentException.class, () -> JsonCodec.uuid("1-1-1-1-1"));
     }
