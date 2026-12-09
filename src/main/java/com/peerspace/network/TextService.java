@@ -141,6 +141,7 @@ final class TextService {
                 r.text().getBytes(StandardCharsets.UTF_8).length, 0, r.text(), null));
     }
     static void validateText(String text) {
-        if (text == null || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT_BYTES) throw new IllegalArgumentException("Invalid text length");
+        if (text == null || text.isEmpty() || !StandardCharsets.UTF_8.newEncoder().canEncode(text)
+                || text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT_BYTES) throw new IllegalArgumentException("Invalid text encoding or length");
     }
 }

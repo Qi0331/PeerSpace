@@ -7,6 +7,9 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TextServiceTest {
+    @Test void rejectsUnpairedSurrogate() {
+        assertThrows(IllegalArgumentException.class, () -> TextService.validateText("\ud800"));
+    }
     @Test void expiryRejectsAndLateApprovalCannotReverseIt() throws Exception {
         var store = new NetworkNodeTest.MemoryStore(); var approval = new CompletableFuture<Boolean>();
         var codec = new JsonCodec();

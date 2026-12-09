@@ -14,7 +14,7 @@ A 负责网络、设备、文本、快速互传与设置页面、应用组装。
 - `Discovery` 每 2 秒向可用 IPv4 广播地址发送，最多 2 KiB；解析使用数据报源地址，忽略自己和非法版本。`PeerDirectory` 以单调时钟跟踪活动，6 秒后返回离线；快照是不可变列表。`NetworkNode.connect` 执行 HELLO 并保存手动端点，定期重试时核对 UUID。UUID/昵称不是密码学认证；仅面向可信局域网，不提供加密或防监听。
 - `TextService` 用业务 UUID 查重，接收方保存 PENDING 后异步调用 `ApprovalService`，默认 60 秒过期；重复相同请求返回原状态，参数冲突拒绝。发送方轮询并写入发送历史。重启将未确认的接收请求标记 REJECTED、发送请求标记 FAILED，并重放终态历史以修复跨写入中断；迟到审批不能逆转终态。文本只作为字符串，不执行或打开。
 - `QuickController` 使用 `AppContext`，每个设备与源路径调用一次 B 的 `send`，UUID 仅表示已提交，调用 `await` 获取终态；文本调用 `sendText`。`SettingsController` 调用 `settings`/`updateSettings`。FXML 由调用方提供 controller factory 注入 AppContext；耗时工作离开 FX 线程，结果通过 `Platform.runLater` 更新。
-- `StartupOptions` 验证启动参数；`DataDirectory.open` 创建目录并持有文件锁直至关闭；`ResourceScope` 逆序释放已注册资源并保留异常链。这些辅助类尚未接到正式入口。
+- `StartupOptions` 验证启动参数；`DataDirectory.open` 创建目录并持有文件锁直至关闭；`ResourceScope` 逆序释放已注册资源并保留异常链；`SqliteEnvironment` 检查显式配置的 native 临时目录是否绝对且可写。这些辅助类尚未接到正式入口。
 
 ## A 的 StateStore 数据
 
@@ -33,11 +33,13 @@ TCP 服务端采用有界线程池；设备任务使用 4 线程、64 队列，�
 
 ## 正式组装
 
-目前无 `app.Main`，也没有 `mvn javafx:run` 的完整启动证据。需要 B `TransferModule`、C `PersistenceModule`/`SyncModule`、D `ShareModule`/`PreviewModule`/`ApprovalModule`/`MainView`。先按 AGENTS.md 7.2 核验 SQLite native 解压环境，再按 3.2 构造并注入；后台依次启动 shares、transfers、network、sync，FX 线程显示主窗口；退出依次关闭 sync、preview、shares、transfers、network、store。`ResourceScope` 只提供逆序机制，调用者仍须按规定顺序注册；SQLite 环境辅助和完整组装尚未实现。
+目前无 `app.Main`，也没有 `mvn javafx:run` 的完整启动证据。需要 B `TransferModule`、C `PersistenceModule`/`SyncModule`、D `ShareModule`/`PreviewModule`/`ApprovalModule`/`MainView`。先按 AGENTS.md 7.2 核验 SQLite native 解压环境，再按 3.2 构造并注入；后台依次启动 shares、transfers、network、sync，FX 线程显示主窗口；退出依次关闭 sync、preview、shares、transfers、network、store。`ResourceScope` 只提供逆序机制，调用者仍须按规定顺序注册；`SqliteEnvironment` 不验证目录 ACL 或初始化驱动，必须由 C 完成其契约中的安全检查，完整组装尚未实现。
 
 ## 已验证与限制
 
 Windows 11，Temurin JDK 21.0.12.1、Maven 3.9.11；默认 PATH 仍指 JDK 17，本轮在命令进程中临时将 JDK 21 放在 PATH 前。测试涵盖原有 7 项、夹具及分段帧、重复字段、两个回环端口的 HELLO/并发/二进制、15 秒读取超时、注册表、身份及设置恢复、文本批准/拒绝/幂等/过期及迟到回调、目录锁、FXML 实际加载及多目标提交。没有真实跨设备 UDP、实际文件传输、C 的 SQLite StateStore、D 审批窗口、完整 Main、GUI 拖放或 120 秒 GET_MANIFEST 超时的验收证据。测试中的 StateStore、审批和 B handler 仅在测试目录。最终命令结果以本轮实际构建报告为准。
+
+2026-12-09 实际执行 `mvn -B -ntp clean test` 和 `mvn -B -ntp clean package`，两次均为 26 项、失败 0、错误 0、跳过 0；后者生成 `target/peerspace-1.1.0-SNAPSHOT.jar`。构建输出包含 SLF4J 无绑定警告和 JavaFX classpath 配置警告；这不等于完整桌面软件已启动。
 
 ## 学习与答辩
 
