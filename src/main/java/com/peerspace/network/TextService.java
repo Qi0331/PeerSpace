@@ -22,6 +22,8 @@ final class TextService {
     private final Gson json = new GsonBuilder().serializeNulls().create();
     private final Map<UUID, Record> records = new HashMap<>();
     private final Map<UUID, ScheduledFuture<?>> expirations = new HashMap<>();
+    private final Map<UUID, RuntimeException> decisionFailures = new HashMap<>();
+    private final Map<UUID, Boolean> failedDecisions = new HashMap<>();
     private int pending;
 
     TextService(StateStore store, ApprovalService approval, Codec codec, RpcClient rpc, ScheduledExecutorService timer) {
@@ -39,7 +41,7 @@ final class TextService {
                         record.direction() == Direction.RECEIVE ? "REJECTED" : "FAILED", record.time());
                 store.put("net.text", record.id().toString(), json.toJson(record));
             }
-            history(record);
+            safeHistory(record);
         }
     }
     synchronized RpcReply offer(RpcContext context, String body) throws IOException {
@@ -54,9 +56,14 @@ final class TextService {
         } catch (RuntimeException e) { throw new RpcFailure(ErrorCode.BAD_REQUEST, "Invalid text offer"); }
         Record previous = load(id);
         if (previous != null) {
+            if (decisionFailures.containsKey(id)) {
+                finish(id, failedDecisions.getOrDefault(id, false));
+                if (decisionFailures.containsKey(id)) throw new RpcFailure(ErrorCode.IO_ERROR, "Text decision persistence failed");
+                previous = load(id);
+            }
             if (previous.direction() != Direction.RECEIVE || !previous.peerId().equals(context.remote().id()) || !previous.text().equals(text))
                 throw new RpcFailure(ErrorCode.CONFLICT, "Text ID already used");
-            if (!previous.state().equals("PENDING")) history(previous);
+            if (!previous.state().equals("PENDING")) safeHistory(previous);
             return decision(previous.state());
         }
         if (pending >= 128) throw new RpcFailure(ErrorCode.BUSY, "Too many pending approvals");
@@ -82,9 +89,14 @@ final class TextService {
             id = JsonCodec.uuid(j.get("id").getAsString());
         } catch (RuntimeException e) { throw new RpcFailure(ErrorCode.BAD_REQUEST, "Invalid text status"); }
         Record record = load(id);
+        if (decisionFailures.containsKey(id)) {
+            finish(id, failedDecisions.getOrDefault(id, false));
+            if (decisionFailures.containsKey(id)) throw new RpcFailure(ErrorCode.IO_ERROR, "Text decision persistence failed");
+            record = load(id);
+        }
         if (record == null || record.direction() != Direction.RECEIVE || !record.peerId().equals(context.remote().id()))
             throw new RpcFailure(ErrorCode.NOT_FOUND, "Text request not found");
-        if (!record.state().equals("PENDING")) history(record);
+        if (!record.state().equals("PENDING")) safeHistory(record);
         return decision(record.state());
     }
     private synchronized void finish(UUID id, boolean accepted) {
@@ -95,8 +107,15 @@ final class TextService {
             store.put("net.text", id.toString(), json.toJson(next)); records.remove(id); pending--;
             ScheduledFuture<?> expiration = expirations.remove(id);
             if (expiration != null) expiration.cancel(false);
-            history(next);
-        } catch (RuntimeException e) { System.getLogger(getClass().getName()).log(System.Logger.Level.ERROR, "Cannot persist text decision", e); }
+            decisionFailures.remove(id);
+            safeHistory(next);
+        } catch (RuntimeException e) {
+            decisionFailures.put(id, e);
+            failedDecisions.put(id, accepted);
+            ScheduledFuture<?> expiration = expirations.remove(id);
+            if (expiration != null) expiration.cancel(false);
+            System.getLogger(getClass().getName()).log(System.Logger.Level.ERROR, "Cannot persist text decision", e);
+        }
     }
     boolean send(Peer target, String text, Callable<Peer> verify) throws Exception {
         Objects.requireNonNull(target); Objects.requireNonNull(target.id()); Objects.requireNonNull(target.name()); validateText(text);
@@ -104,10 +123,13 @@ final class TextService {
         Record record = new Record(id, target.id(), target.name(), text, Direction.SEND, "PENDING", System.currentTimeMillis());
         synchronized (this) { store.put("net.text", id.toString(), json.toJson(record)); records.put(id, record); }
         String state = "FAILED";
+        // The deadline includes HELLO verification and reserves one ordinary 15-second read timeout.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         try {
             Peer confirmed = verify.call();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60); boolean offered = false; IOException last = null;
-            while (System.nanoTime() < deadline) {
+            boolean offered = false; IOException last = null;
+            long pollDeadline = deadline - TimeUnit.SECONDS.toNanos(15);
+            while (System.nanoTime() < pollDeadline) {
                 try {
                     RpcReply reply = rpc.call(confirmed, offered ? Op.TEXT_STATUS : Op.TEXT_OFFER,
                             offered ? codec.encode(new IdRequest(id)) : codec.encode(new TextOffer(id, text)));
@@ -139,6 +161,10 @@ final class TextService {
     private void history(Record r) {
         store.upsertHistory(new HistoryItem(r.id(), HistoryKind.TEXT, r.direction(), r.peerId(), r.peerName(), "文本", r.state(), r.time(),
                 r.text().getBytes(StandardCharsets.UTF_8).length, 0, r.text(), null));
+    }
+    private void safeHistory(Record record) {
+        try { history(record); }
+        catch (RuntimeException e) { System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING, "Cannot persist text history", e); }
     }
     static void validateText(String text) {
         if (text == null || text.isEmpty() || !StandardCharsets.UTF_8.newEncoder().canEncode(text)

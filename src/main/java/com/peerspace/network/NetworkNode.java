@@ -36,6 +36,9 @@ final class NetworkNode implements Network, DeviceService {
     private final ThreadPoolExecutor tasks = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), r -> {
         Thread t = new Thread(r, "peerspace-device-task"); t.setDaemon(true); return t;
     });
+    private final ThreadPoolExecutor textTasks = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32), r -> {
+        Thread t = new Thread(r, "peerspace-text-task"); t.setDaemon(true); return t;
+    });
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
         Thread t = new Thread(r, "peerspace-device-timer"); t.setDaemon(true); return t;
     });
@@ -120,10 +123,16 @@ final class NetworkNode implements Network, DeviceService {
         });
     }
     private <T> CompletableFuture<T> submit(Callable<T> action) {
+        return submitTo(tasks, action);
+    }
+    private <T> CompletableFuture<T> submitText(Callable<T> action) {
+        return submitTo(textTasks, action);
+    }
+    private <T> CompletableFuture<T> submitTo(ThreadPoolExecutor executor, Callable<T> action) {
         CompletableFuture<T> result = new CompletableFuture<>();
         outstanding.add(result);
         result.whenComplete((value, error) -> outstanding.remove(result));
-        try { tasks.execute(() -> { try { if (closed.get()) throw new IllegalStateException("Network closed"); result.complete(action.call()); }
+        try { executor.execute(() -> { try { if (closed.get()) throw new IllegalStateException("Network closed"); result.complete(action.call()); }
             catch (Exception e) { result.completeExceptionally(e); } }); }
         catch (RejectedExecutionException e) { result.completeExceptionally(e); }
         return result;
@@ -164,7 +173,7 @@ final class NetworkNode implements Network, DeviceService {
         return true;
     }
     @Override public CompletionStage<Boolean> sendText(Peer target, String text) {
-        return submit(() -> {
+        return submitText(() -> {
             Objects.requireNonNull(target); Objects.requireNonNull(target.id());
             TextService.validateText(text);
             return texts.send(target, text, () -> hello(target.host(), target.port(), target.id()));
@@ -172,9 +181,9 @@ final class NetworkNode implements Network, DeviceService {
     }
     @Override public void close() {
         synchronized (this) { if (!closed.compareAndSet(false, true)) return; }
-        timer.shutdownNow(); discovery.close(); transport.close(); tasks.shutdownNow();
+        timer.shutdownNow(); discovery.close(); transport.close(); tasks.shutdownNow(); textTasks.shutdownNow();
         outstanding.forEach(future -> future.completeExceptionally(new CancellationException("Network closed")));
-        try { tasks.awaitTermination(2, TimeUnit.SECONDS); timer.awaitTermination(2, TimeUnit.SECONDS); }
+        try { tasks.awaitTermination(2, TimeUnit.SECONDS); textTasks.awaitTermination(2, TimeUnit.SECONDS); timer.awaitTermination(2, TimeUnit.SECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 }

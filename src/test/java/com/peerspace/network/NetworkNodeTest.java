@@ -20,7 +20,7 @@ class NetworkNodeTest {
         settings.addProperty("parallelism", 2); settings.addProperty("autoSyncDefault", false);
         store.put("net.settings", "self", settings.toString()); return store;
     }
-    static final class MemoryStore implements StateStore {
+    static class MemoryStore implements StateStore {
         final Map<String, Map<String, String>> data = new HashMap<>(); final Map<String, HistoryItem> history = new HashMap<>();
         public synchronized Optional<String> get(String ns, String key) { return Optional.ofNullable(data.getOrDefault(ns, Map.of()).get(key)); }
         public synchronized List<StoredEntry> list(String ns) { return data.getOrDefault(ns, Map.of()).entrySet().stream().map(e -> new StoredEntry(e.getKey(), e.getValue())).toList(); }
@@ -108,6 +108,25 @@ class NetworkNodeTest {
             Thread.sleep(2500);
             assertTrue(a.devices().find(expected).isEmpty());
             assertTrue(a.devices().find(c.devices().localId()).isEmpty());
+        }
+    }
+
+    @Test void pendingTextDoesNotStarveConnectionsOrSettings() throws Exception {
+        var sender = store("starve-sender"); var receiver = store("starve-receiver");
+        var never = new CompletableFuture<Boolean>();
+        int pa = port(), pb = port();
+        try (Network a = NetworkModule.create(sender, x -> never, temp.resolve("sa"), pa, false);
+             Network b = NetworkModule.create(receiver, x -> never, temp.resolve("sb"), pb, false)) {
+            a.start(); b.start();
+            Peer peer = a.devices().connect("127.0.0.1", pb).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            var pending = java.util.stream.IntStream.range(0, 4)
+                    .mapToObj(i -> a.devices().sendText(peer, "pending-" + i)).toList();
+            Thread.sleep(100);
+            assertEquals(b.devices().localId(), a.devices().connect("127.0.0.1", pb).toCompletableFuture().get(5, TimeUnit.SECONDS).id());
+            a.devices().updateSettings(new Settings("updated", temp.resolve("updated"), 2, false)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals("updated", a.devices().settings().deviceName());
+            a.close();
+            for (var stage : pending) assertTrue(stage.toCompletableFuture().isCompletedExceptionally() || stage.toCompletableFuture().isCancelled());
         }
     }
 }
