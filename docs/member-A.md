@@ -44,7 +44,7 @@ Windows 11，Temurin JDK 21.0.12.1、Maven 3.9.11；默认 PATH 仍指 JDK 17，
 ## 2026-12-10 最新状态检查
 
 - 当前分支：`draft/a-network`；检查前工作区干净。
-- 当前本地提交：`7f7ceb82e73920a45cf42480fa653567f99cc1b1`。本次报告提交后 SHA 会更新，以 Git 实际输出为准。
+- 报告更新前的本地提交：`8fee7adaa0f674b6c738cfbd3adc0607b7b901da`；报告提交后的最终 SHA 以 `git rev-parse HEAD` 实际输出为准。
 - `main` 和 `origin/main` 仍为基线 `89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`；未创建或修改正式标签。
 - 使用 JDK 21.0.12.1 临时环境运行 `mvn -B -ntp clean test` 与 `mvn -B -ntp clean package`，均为 26 项通过、0 失败、0 错误、0 跳过；package 生成 `target/peerspace-1.1.0-SNAPSHOT.jar`。
 - GitHub API 对 `Qi0331/PeerSpace` 返回 `visibility: public`。根据交付规则，本次没有推送 `draft/a-network`；远程查询也没有该分支。仓库必须先改为 private，再重新检查敏感文件和远程分支状态后才能推送。
