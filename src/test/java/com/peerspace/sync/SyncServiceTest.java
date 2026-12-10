@@ -288,6 +288,32 @@ class SyncServiceTest {
     }
 
     @Test
+    void autoCheckDetectsRemoteChangeAndSyncsWithoutUserAction() throws Exception {
+        store = PersistenceModule.open(temp.resolve("db").resolve("peerspace.db"));
+        devices = new FakeDevices();
+        transfers = new FakeTransfers();
+        shares = new FakeShares();
+        // 生产默认 7 秒；测试用 1 秒周期，验证 F18/F19 的定时检测与自动更新
+        service = new SyncServiceImpl(devices, transfers, shares, new GsonCodec(), store, 1L);
+
+        transfers.setRemote("rev-1", Map.of("a.txt", "v1".getBytes(UTF_8)));
+        Path root = temp.resolve("订阅目录");
+        UUID id = service.subscribe(PEER, resource(), root, true).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+        service.start();
+
+        transfers.setRemote("rev-2", Map.of("a.txt", "v2".getBytes(UTF_8)));
+        long deadline = System.currentTimeMillis() + 15_000L;
+        while (System.currentTimeMillis() < deadline && transfers.specs.size() < 2) {
+            Thread.sleep(50L);
+        }
+
+        assertEquals(2, transfers.specs.size(), "自动模式应在检查周期内自行同步");
+        assertEquals("v2", Files.readString(root.resolve("a.txt")));
+        awaitState(id, SyncState.UP_TO_DATE);
+    }
+
+    @Test
     void unknownSubscriptionIsRejected() {
         boot();
         UUID unknown = UUID.randomUUID();

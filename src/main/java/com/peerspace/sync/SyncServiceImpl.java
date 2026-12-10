@@ -73,7 +73,7 @@ final class SyncServiceImpl implements SyncService {
     static final String BASELINES = "sync.baselines";
 
     /** 自动检查周期，契约要求 5–10 秒。 */
-    private static final long POLL_SECONDS = 7L;
+    private static final long DEFAULT_POLL_SECONDS = 7L;
     /** 单个远端 RPC（清单/下载等待）的上限，避免线程被永久占用。 */
     private static final long OPERATION_TIMEOUT_SECONDS = 300L;
     private static final int WORKER_THREADS = 2;
@@ -83,6 +83,7 @@ final class SyncServiceImpl implements SyncService {
     private final ShareService shares;
     private final Codec codec;
     private final StateStore store;
+    private final long pollSeconds;
 
     private final Map<UUID, Subscription> subscriptions = new ConcurrentHashMap<>();
     private final Set<UUID> running = ConcurrentHashMap.newKeySet();
@@ -93,11 +94,21 @@ final class SyncServiceImpl implements SyncService {
 
     SyncServiceImpl(DeviceService devices, TransferService transfers, ShareService shares, Codec codec,
             StateStore store) {
+        this(devices, transfers, shares, codec, store, DEFAULT_POLL_SECONDS);
+    }
+
+    /** 包内可见，供测试用更短的检查周期验证自动检测；生产走上面的默认构造。 */
+    SyncServiceImpl(DeviceService devices, TransferService transfers, ShareService shares, Codec codec,
+            StateStore store, long pollSeconds) {
+        if (pollSeconds < 1) {
+            throw new IllegalArgumentException("pollSeconds 必须为正数");
+        }
         this.devices = requireNonNull(devices, "devices");
         this.transfers = requireNonNull(transfers, "transfers");
         this.shares = requireNonNull(shares, "shares");
         this.codec = requireNonNull(codec, "codec");
         this.store = requireNonNull(store, "store");
+        this.pollSeconds = pollSeconds;
         this.workers = Executors.newFixedThreadPool(WORKER_THREADS, daemonFactory("peerspace-sync"));
         this.scheduler = Executors.newSingleThreadScheduledExecutor(daemonFactory("peerspace-sync-timer"));
     }
@@ -113,7 +124,7 @@ final class SyncServiceImpl implements SyncService {
             return;
         }
         loadSubscriptions();
-        scheduler.scheduleWithFixedDelay(this::pollSafely, POLL_SECONDS, POLL_SECONDS, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::pollSafely, pollSeconds, pollSeconds, TimeUnit.SECONDS);
     }
 
     @Override

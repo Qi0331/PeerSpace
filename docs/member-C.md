@@ -111,8 +111,8 @@ ContractRulesTest          Tests run: 5,  Failures: 0, Errors: 0, Skipped: 0
 EnvironmentSmokeTest       Tests run: 2,  Failures: 0, Errors: 0, Skipped: 0
 SqliteStateStoreTest       Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
 SyncPlannerTest            Tests run: 11, Failures: 0, Errors: 0, Skipped: 0
-SyncServiceTest            Tests run: 9,  Failures: 0, Errors: 0, Skipped: 0
-Tests run: 40, Failures: 0, Errors: 0, Skipped: 0
+SyncServiceTest            Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 41, Failures: 0, Errors: 0, Skipped: 0
 BUILD SUCCESS
 ```
 
@@ -120,7 +120,7 @@ BUILD SUCCESS
 
 `SyncPlannerTest`（11 项）：首次同步+空目录、内容相同不传输、3 MiB 改 1 块复用 `[0,2]`、本地修改冲突、缺失全量恢复、无基线冲突、删除仅提示、类型冲突、偏移退化、revision 透传、空清单 `UP_TO_DATE`。
 
-`SyncServiceTest`（9 项，真实 SQLite + 真实文件落盘 + 公共接口测试替身）：首传落盘并写基线/历史、手动检查只标记不下载、显式同步按块复用（校验 `reuseBlocks=[0]` 与 `baseSha256`）、本地修改冲突且不覆盖、离线标 `OFFLINE`、取消订阅清记录留文件、**下载中取消订阅发出 CANCEL 且不复活记录**、重启恢复订阅、未知订阅拒绝。
+`SyncServiceTest`（10 项，真实 SQLite + 真实文件落盘 + 公共接口测试替身）：首传落盘并写基线/历史、手动检查只标记不下载、显式同步按块复用（校验 `reuseBlocks=[0]` 与 `baseSha256`）、本地修改冲突且不覆盖、离线标 `OFFLINE`、取消订阅清记录留文件、**下载中取消订阅发出 CANCEL 且不复活记录**、重启恢复订阅、**自动模式下 1 秒周期内自行检测并同步**（F18/F19）、未知订阅拒绝。
 
 ## 6. 未完成 / 未测试 / 已知限制
 
