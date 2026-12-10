@@ -59,7 +59,7 @@ Windows 11，Temurin JDK 21.0.12.1、Maven 3.9.11；默认 PATH 仍指 JDK 17，
 1. 文本发送的同步 HELLO、RPC 和审批轮询原先共用四线程设备执行器；现在使用独立的 2 线程、32 队列文本执行器，手动连接、设置更新和设备探测不会被审批等待长期占用。关闭时同时取消两个执行器，并让等待中的阶段异常结束。
 2. 接收审批决定写入 `StateStore` 失败时，原实现可能继续保留内存 PENDING；现在记录持久化失败并返回 `IO_ERROR`，取消过期任务，后续重试会再次尝试保存，保存恢复后才返回终态。历史写入失败只记录警告，不把业务决定伪装成失败或成功。
 
-新增回归覆盖：4 个并发 PENDING 文本请求不阻塞连接和设置、关闭取消文本任务、审批决定持久化失败及恢复重试。完整矩阵和 Mermaid 时序图见 [member-A-acceptance.md](member-A-acceptance.md)。本轮 `mvn test` 已实际达到 28 项通过；下一次完整 package 结果以命令输出为准。
+新增回归覆盖：4 个并发 PENDING 文本请求不阻塞连接和设置、关闭取消文本任务、审批决定持久化失败及恢复重试。完整矩阵和 Mermaid 时序图见 [member-A-acceptance.md](member-A-acceptance.md)。本轮 `mvn test` 和 `mvn clean package` 均实际达到 28 项通过，package 成功生成 JAR。
 
 本轮只修改 A 的 `NetworkNode`、`TextService` 及其测试和 A 文档；公共契约、协议字段、POM、数据库 schema、B/C/D 目录未修改。
 
