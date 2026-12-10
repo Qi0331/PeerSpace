@@ -41,6 +41,17 @@ Windows 11，Temurin JDK 21.0.12.1、Maven 3.9.11；默认 PATH 仍指 JDK 17，
 
 2026-12-09 实际执行 `mvn -B -ntp clean test` 和 `mvn -B -ntp clean package`，两次均为 26 项、失败 0、错误 0、跳过 0；后者生成 `target/peerspace-1.1.0-SNAPSHOT.jar`。构建输出包含 SLF4J 无绑定警告和 JavaFX classpath 配置警告；这不等于完整桌面软件已启动。
 
+## 2026-12-10 最新状态检查
+
+- 当前分支：`draft/a-network`；检查前工作区干净。
+- 当前本地提交：`7f7ceb82e73920a45cf42480fa653567f99cc1b1`。本次报告提交后 SHA 会更新，以 Git 实际输出为准。
+- `main` 和 `origin/main` 仍为基线 `89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`；未创建或修改正式标签。
+- 使用 JDK 21.0.12.1 临时环境运行 `mvn -B -ntp clean test` 与 `mvn -B -ntp clean package`，均为 26 项通过、0 失败、0 错误、0 跳过；package 生成 `target/peerspace-1.1.0-SNAPSHOT.jar`。
+- GitHub API 对 `Qi0331/PeerSpace` 返回 `visibility: public`。根据交付规则，本次没有推送 `draft/a-network`；远程查询也没有该分支。仓库必须先改为 private，再重新检查敏感文件和远程分支状态后才能推送。
+- 只读敏感文件检查：已跟踪文件中未发现 `.env`、私钥、证书、数据库文件或真实凭据；源码中仅有测试用的字符串 `secret` 和文档中的占位 token。该检查不替代 GitHub 历史审计。
+
+本次检查不能把团队 M0、真实双机 UDP、完整文件传输、B/C/D 工厂、正式 `Main` 或全范围 F01–F29 验收标记为完成。
+
 ## 学习与答辩
 
 `Frames.read` 为什么不用一次 `read`？TCP 是字节流，分段不等于消息边界，先限制长度再 `readFully` 避免截断和按不可信长度无限分配。`TcpTransport` 的 `workers`、`sockets` 和 `outgoing` 分别限制服务器处理、跟踪关闭资源和限制客户端连接。`PeerDirectory` 使用单调时间，避免系统时钟调整影响离线判断。`TextService` 保存业务 UUID 与决定，解释为什么重试不会重复弹窗、为什么晚到回调不能改变终态；`StateStore.upsertHistory` 对跨步骤崩溃提供幂等对账。`SourceRegistryImpl` 体现接口和组合：B/D 各提供 resolver，网络层不拿任意路径。可能的答辩问题：TCP 分包如何处理？UUID 为什么不是认证？收到 PENDING 后为什么不能显示成功？文件任务 UUID 与完成状态有什么区别？关闭时如何释放 Socket 和线程？应结合源码与测试回答。
