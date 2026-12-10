@@ -3,11 +3,11 @@
 角色：**C** —— 文件同步与数据库
 基线：`89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`（V1.1 契约基线）
 分支：`feat/c-sync-db`
-覆盖功能编号：F29（SQLite + JDBC 持久化）、F26/F27（历史持久化与检索）、F17–F22（订阅与增量同步，计划层）
+覆盖功能编号：F29（SQLite + JDBC 持久化）、F26/F27（历史持久化与检索）、F17–F22（订阅与增量同步）
 
 > 本文件按 AGENTS.md 2.1 的所有权要求编写：记录 C 的实现、命名空间私有 JSON 字段、测试证据与未完成项。
 
-## 1. 已交付（M1）
+## 1. 已交付
 
 | 文件 | 作用 |
 | --- | --- |
@@ -16,8 +16,11 @@
 | `persistence/SqliteSchema.java` | schema v1 建表、`user_version` 版本检查与拒绝降级 |
 | `persistence/SqliteNativeEnv.java` | AGENTS.md 7.2 的原生库解压目录防护（`org.sqlite.tmpdir`） |
 | `resources/db/schema-v1.sql` | 建表脚本（C 拥有的 `resources/db/`） |
-| `sync/SyncPlanner.java` | 订阅差异计划算法（纯逻辑，无 I/O 写入、无网络） |
+| `sync/SyncModule.java` | 契约中的固定工厂 `public static SyncService create(DeviceService, TransferService, ShareService, Codec, StateStore)` |
+| `sync/SyncServiceImpl.java` | 订阅全流程编排：授权、清单、比较、下载、基线更新、自动检查、离线、取消、历史 |
+| `sync/SyncPlanner.java` | 订阅差异计划算法（纯逻辑：无网络、不写盘） |
 | `sync/SyncPlan.java`, `sync/SyncBaseline.java`, `sync/SyncConflict.java` | 计划结果、文件基线、冲突项的不可变模型 |
+| `sync/SubscriptionRecord.java`, `sync/BaselineDocument.java` | 两个命名空间的持久化形态 |
 
 ## 2. 数据库设计
 
@@ -25,7 +28,7 @@
 
 与 AGENTS.md 7.1 完全一致，未增删列：
 
-- `state_entries(namespace, entry_key, json, updated_at)`，主键 `(namespace, entry_key)`，按 `(namespace, entry_key)` UPSERT。
+- `state_entries(namespace, entry_key, json, updated_at)`，主键 `(namespace, entry_key)`，UPSERT。
 - `history(id, kind, direction, peer_id, peer_name, title, state, time, total_bytes, network_bytes, text_content, local_path)`，主键 `(id, kind, direction)`。
 - `idx_history_time ON history(time DESC)`。
 - `PRAGMA user_version = 1`。
@@ -40,14 +43,17 @@
 
 ### 2.3 命名空间私有 JSON（AGENTS.md 7.1 要求由拥有者定义）
 
-| namespace | 状态 | 说明 |
+| namespace | key | 字段 |
 | --- | --- | --- |
-| `sync.baselines` | **已定稿数据结构** | 每个订阅一条记录，JSON 为 `{"revision":"...","files":[{"path":"a/b.txt","sha256":"…64位小写…","size":123,"blockHashes":["…","…"]}]}`，对应 `SyncBaseline` |
-| `sync.subscriptions` | **尚未实现（M2）** | 计划字段：`peerId`、`resourceId`、`sourceToken`、`localRoot`、`autoUpdate`、`lastSyncAt`、`state`、`activeTaskId`、`remoteRevision`；落地时在此补全并固定 |
+| `sync.subscriptions` | 订阅 UUID | `id`、`peerId`、`resourceId`、`sourceToken`、`localRoot`（绝对路径字符串）、`name`、`autoUpdate`、`lastSyncAt`、`state`、`activeTaskId`、`remoteRevision` |
+| `sync.baselines` | 订阅 UUID | `revision` + `files[]`，每个文件 `path`、`sha256`、`size`、`blockHashes[]` |
 
-未实现前不得由其他模块写入这两个命名空间。
+- `sourceToken` 是敏感凭据：只存本地库，不打印、不入 Git、不上传。
+- 两类记录一一对应：取消订阅时先取消运行中的任务，再删除这两条记录，**已落盘文件保留**。
+- `remoteRevision` 记录最近一次比较的清单 revision；执行前若远端 revision 已变，重新计划（不把旧计划拼到新版本上）。
+- 远端删除的文件**保留旧基线**，以便同一路径重新发布时区分"本地修改"与"远端恢复"；因此这类订阅会持续显示删除提示而不是 `UP_TO_DATE`，这是契约要求的提示行为。
 
-## 3. 订阅差异计划算法（F17–F22 的计划层）
+## 3. 订阅差异计划（F17–F22 的比较核心）
 
 `SyncPlanner.plan(Manifest remote, Path localRoot, Map<String, SyncBaseline> baseline)` 比较三方：
 远端清单（唯一权威）、本地实际内容（流式算整文件 SHA-256 与 1 MiB 块哈希）、上次成功同步的基线。
@@ -61,14 +67,36 @@
 | 无基线但本地已有不同内容 | `LOCAL_DIFFERS_WITHOUT_BASELINE` 冲突 |
 | 远端删除 | 只进 `remoteDeleted` 提示，保留本地副本与基线，不自动删除 |
 | 文件/目录类型冲突 | `TYPE_MISMATCH` 冲突，保留本地 |
-| 远端为空目录 | 进 `directories`（含空目录） |
+| 远端为空目录 | 进 `directories` |
 
-补充约定：
-- 只比较**相同索引**的块，不实现滚动哈希；插入字节导致偏移时自然退化为全量（`shiftedContentFallsBackToFullDownload` 覆盖）。
+- 只比较**相同索引**的块，不实现滚动哈希；插入字节导致偏移时自然退化为全量。
 - `SyncPlan.state()`：有冲突 → `CONFLICT`；有下载/建目录/删除提示 → `UPDATE_AVAILABLE`；否则 `UP_TO_DATE`。
-- 基线**只在文件真正落盘并校验哈希后**才允许更新；远端删除后不清除基线，以便同一路径重新发布时区分"本地修改"与"远端恢复"。
 
-## 4. 测试证据（真机运行）
+## 4. 订阅服务编排（F17–F22）
+
+`SyncServiceImpl` 只通过公共契约接口依赖 A 的 `DeviceService`/`Codec`、B 的 `TransferService`、D 的 `ShareService`，不引用任何模块内部实现，**不自己实现任何网络传输**（统一走 B 的 receiver-pull `download`）。
+
+| 方法 | 行为 |
+| --- | --- |
+| `subscribe` | `ShareService.authorize(SUBSCRIBE)` → `TransferService.manifest` → 持久化订阅与空基线 → **强制首次完整同步**（F17，不受 autoUpdate 影响）→ 返回订阅 ID（不代表首传已完成） |
+| `check` | 找设备→取清单→三方比较；手动模式下只把状态更新为 `UPDATE_AVAILABLE`，不下载 |
+| `sync` | 同上但强制下载（显式更新） |
+| `setAutoUpdate` | 持久化并即时生效 |
+| `unsubscribe` | 先 `TRANSFER_CONTROL(CANCEL)` 取消运行中的任务，再删除订阅与基线记录；本地文件保留 |
+| `subscriptions` | 非阻塞不可变快照 |
+| `start` | 加载持久化订阅，启动每 **7 秒**一轮的后台检查（契约要求 5–10 秒） |
+| `close` | 停止调度与线程池，可重复调用 |
+
+关键约定：
+- 所有耗时操作在自有 **2 线程**有界池执行，方法立即返回 `CompletionStage`，不阻塞 JavaFX 线程。
+- 同一订阅同一时刻最多一个运行任务（`running` 集合），重复触发**合并**而不是排队。
+- 源设备离线 → 状态 `OFFLINE`，不重试风暴、不弹窗；恢复由下一轮检查自然重试。
+- 下载结果的 `CONFLICT` 映射为 `CONFLICT`，`INTERRUPTED/PAUSED` 映射为 `OFFLINE`，`CANCELLED/REJECTED` 与其它映射为 `ERROR`，都写历史。
+- 基线只在文件**实际内容等于清单哈希**时更新（落盘后重新计算校验），不信任进度数字。
+- 后台线程完成时若订阅已被取消，**不得把记录写回**（有专门回归用例）。
+- 每轮真正执行的同步写一条 `HistoryKind.SYNC`（`Direction.RECEIVE`）历史，`networkBytes` 取 B 的任务统计。
+
+## 5. 测试证据（真机运行）
 
 命令：
 
@@ -83,39 +111,27 @@ ContractRulesTest          Tests run: 5,  Failures: 0, Errors: 0, Skipped: 0
 EnvironmentSmokeTest       Tests run: 2,  Failures: 0, Errors: 0, Skipped: 0
 SqliteStateStoreTest       Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
 SyncPlannerTest            Tests run: 11, Failures: 0, Errors: 0, Skipped: 0
-Tests run: 31, Failures: 0, Errors: 0, Skipped: 0
+SyncServiceTest            Tests run: 9,  Failures: 0, Errors: 0, Skipped: 0
+Tests run: 40, Failures: 0, Errors: 0, Skipped: 0
 BUILD SUCCESS
 ```
 
-`SqliteStateStoreTest`（13 项，真实 SQLite + 临时文件，非内存库）：
+`SqliteStateStoreTest`（13 项，真实 SQLite 文件库）：重启恢复、key 升序、UPSERT、删除、历史三元组幂等、稳定排序、中文检索与 `% _ \` 转义、分页越界、中文路径、`user_version=1` 幂等、高版本拒绝、8 线程并发写、关闭后拒绝、参数校验。
 
-| 用例 | 覆盖点 |
-| --- | --- |
-| `stateSurvivesReopen` | 关闭重开后数据仍在（F26/F29 崩溃恢复前提） |
-| `listIsSortedByKeyAndPutReplaces` | key 升序快照、UPSERT 覆盖旧值 |
-| `removeDeletesOnlyTargetEntry` | 删除只影响目标项，删除不存在项不报错 |
-| `historyUpsertReplacesSameIdentity` | 同 `(id,kind,direction)` 覆盖；不同 kind 是另一条记录 |
-| `historyOrdersByTimeDescThenStableKeys` | time DESC + id/kind/direction 稳定排序 |
-| `searchMatchesChineseAndEscapesWildcards` | 中文匹配、`%`/`_`/`\` 转义、设备名与文本内容参与匹配 |
-| `searchValidatesLimitAndOffset` | limit 1–200、offset ≥ 0 越界拒绝、分页正确 |
-| `unicodeDatabasePathWorks` | 中文目录+中文文件名下建库读写 |
-| `schemaVersionIsOneAndReopenIsIdempotent` | `user_version=1`、二次打开不重建不丢数据 |
-| `unknownNewerSchemaIsRejected` | 高版本库拒绝启动且不破坏数据 |
-| `concurrentWritersStayConsistent` | 8 线程 × 25 次并发写入无异常、计数准确 |
-| `closedStoreRejectsUseAndCloseIsIdempotent` | 关闭后调用报错、`close()` 幂等 |
-| `invalidArgumentsAreRejected` | 空参数/空 JSON/null item/null path 均拒绝 |
+`SyncPlannerTest`（11 项）：首次同步+空目录、内容相同不传输、3 MiB 改 1 块复用 `[0,2]`、本地修改冲突、缺失全量恢复、无基线冲突、删除仅提示、类型冲突、偏移退化、revision 透传、空清单 `UP_TO_DATE`。
 
-`SyncPlannerTest`（11 项）：首次同步+空目录、内容相同不传输、块复用（3 MiB 改 1 块 → 复用 `[0,2]`）、本地修改冲突、本地缺失全量恢复、无基线冲突、远端删除仅提示、文件/目录类型冲突、偏移退化全量、revision 透传、空清单即 UP_TO_DATE。
+`SyncServiceTest`（9 项，真实 SQLite + 真实文件落盘 + 公共接口测试替身）：首传落盘并写基线/历史、手动检查只标记不下载、显式同步按块复用（校验 `reuseBlocks=[0]` 与 `baseSha256`）、本地修改冲突且不覆盖、离线标 `OFFLINE`、取消订阅清记录留文件、**下载中取消订阅发出 CANCEL 且不复活记录**、重启恢复订阅、未知订阅拒绝。
 
-## 5. 未完成 / 未测试 / 已知限制
+## 6. 未完成 / 未测试 / 已知限制
 
-- `SyncModule.create(...)` 与 `SyncService` 的真实实现**尚未提交**（订阅持久化、`check`/`sync` 编排、5–10 秒自动检查、离线恢复）。当前只交付其纯逻辑核心 `SyncPlanner`。
-- `sync.subscriptions` 命名空间 JSON 字段尚未落地。
-- 订阅/历史两个 FXML 页面（`ui/sync/`、`ui/history/`）未开始，依赖 D 的主窗口与 `AppContext`。
-- 未与真实 A/B/D 实现联调：`SyncPlanner` 只用单元测试验证，未跑过真实双机订阅。
+- 订阅管理页与历史页（`ui/sync/`、`ui/history/`）未开始；依赖 D 的主窗口、`AppContext` 与统一 CSS。
+- 未与真实 A/B/D 实现联调：`SyncServiceTest` 用的是 test 目录内的替身（符合 AGENTS.md 第 8 节），**不能宣称已完成真实双机订阅**。
+- 自动检查周期固定 7 秒常量，尚未做成可配置项（契约没要求配置项，暂不加）。
+- `unsubscribe` 中取消运行任务的失败被有意忽略（任务可能已终态或对端已离线），取消订阅本身必须完成；该取舍尚未与组长确认是否可接受。
+- 大目录（近 10,000 entries）下每轮检查的哈希成本未做性能测量；`recent` 只对新增/变化文件重算，但首次仍会全量读盘。
 - 环境限制（非项目问题）：本机 Agent 沙箱不能写 `%USERPROFILE%\.m2`，构建加 `-Dmaven.repo.local=<工作区内路径>`；中文**用户名** Windows 未复现（本机用户名为 ASCII）。
 
-## 6. 复现步骤
+## 7. 复现步骤
 
 ```powershell
 # 需要 JDK 21 与 Maven 3.9.9；本机用 D:\deepseekharness\mvnps.cmd 包装
@@ -126,10 +142,10 @@ D:\deepseekharness\mvnps.cmd clean test
 只跑 C 的测试：
 
 ```powershell
-D:\deepseekharness\mvnps.cmd test -Dtest='SqliteStateStoreTest,SyncPlannerTest'
+D:\deepseekharness\mvnps.cmd test -Dtest='SqliteStateStoreTest,SyncPlannerTest,SyncServiceTest'
 ```
 
-## 7. 贡献说明
+## 8. 贡献说明
 
-- 本人（成员 C）审查并理解的部分：SQLite 单连接串行化与短事务的取舍、`user_version` 拒绝降级而非重建库、LIKE 通配符转义的必要性、三方比较（远端/本地/基线）中每条分支对应的业务规则、块复用必须同索引的约束及其退化行为。
-- 未修改公共契约、`pom.xml`、他人目录与已有测试；未使用测试替身冒充正式实现；未跳过或删改任何断言。
+- 本人（成员 C）审查并理解的部分：SQLite 单连接串行化与短事务的取舍；`user_version` 拒绝降级而非重建库；LIKE 通配符转义的必要性；三方比较（远端/本地/基线）每条分支对应的业务规则；块复用必须同索引的约束及其退化；订阅并发模型（每订阅单任务、重复触发合并、后台线程不得复活已取消订阅）。
+- 未修改公共契约、`pom.xml`、他人目录与已有测试；测试替身仅存在于 `src/test`；未跳过或删改任何断言。
