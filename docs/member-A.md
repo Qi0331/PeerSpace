@@ -63,6 +63,8 @@ Windows 11，Temurin JDK 21.0.12.1、Maven 3.9.11；默认 PATH 仍指 JDK 17，
 
 本轮只修改 A 的 `NetworkNode`、`TextService` 及其测试和 A 文档；公共契约、协议字段、POM、数据库 schema、B/C/D 目录未修改。
 
+本轮远程交付：代码验证提交 `b73e2779c425cb4f14d822b10e1ccb66aea28575` 已推送到 `origin/draft/a-network`；Draft PR 为 [Qi0331/PeerSpace#1](https://github.com/Qi0331/PeerSpace/pull/1)，目标 `main`，未合并。该提交的 GitHub Actions `PeerSpace build` 已完成并返回 `success`。本报告的后续文档提交 SHA 以 Git 实际输出为准。
+
 ## 学习与答辩
 
 `Frames.read` 为什么不用一次 `read`？TCP 是字节流，分段不等于消息边界，先限制长度再 `readFully` 避免截断和按不可信长度无限分配。`TcpTransport` 的 `workers`、`sockets` 和 `outgoing` 分别限制服务器处理、跟踪关闭资源和限制客户端连接。`PeerDirectory` 使用单调时间，避免系统时钟调整影响离线判断。`TextService` 保存业务 UUID 与决定，解释为什么重试不会重复弹窗、为什么晚到回调不能改变终态；`StateStore.upsertHistory` 对跨步骤崩溃提供幂等对账。`SourceRegistryImpl` 体现接口和组合：B/D 各提供 resolver，网络层不拿任意路径。可能的答辩问题：TCP 分包如何处理？UUID 为什么不是认证？收到 PENDING 后为什么不能显示成功？文件任务 UUID 与完成状态有什么区别？关闭时如何释放 Socket 和线程？应结合源码与测试回答。
