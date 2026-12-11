@@ -37,7 +37,7 @@ import javafx.scene.input.ClipboardContent;
  * 查询；搜索在后台线程执行，不阻塞 JavaFX 线程。预览复用 D 的 {@code PreviewService.local}，
  * 不直接读取图片解码逻辑（AGENTS.md 6.3）。
  */
-public final class HistoryController {
+public final class HistoryController implements AutoCloseable {
 
     private static final int PAGE_SIZE = 50;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
@@ -97,9 +97,15 @@ public final class HistoryController {
         search();
     }
 
-    /** MainView 切走页面时调用，释放查询线程。 */
+    /** MainView 切走页面或关闭窗口时调用，释放查询线程。 */
     public void dispose() {
         queries.shutdownNow();
+    }
+
+    /** D 的 MainController 通过 AutoCloseable 回收各页面控制器。 */
+    @Override
+    public void close() {
+        dispose();
     }
 
     @FXML

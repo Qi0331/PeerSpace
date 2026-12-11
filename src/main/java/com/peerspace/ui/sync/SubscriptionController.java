@@ -29,7 +29,7 @@ import javafx.util.Duration;
  * <p>只读服务快照并调度服务调用：所有网络与磁盘工作都在 {@code SyncService} 的后台线程完成，
  * 本类不做任何传输、哈希或 SQL。列表每 500 ms 拉一次不可变快照（AGENTS.md 6.3）。
  */
-public final class SubscriptionController {
+public final class SubscriptionController implements AutoCloseable {
 
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             .withZone(ZoneId.systemDefault());
@@ -78,12 +78,18 @@ public final class SubscriptionController {
         refreshList();
     }
 
-    /** MainView 切走页面时调用，避免 Timeline 与控制器一直存活。 */
+    /** MainView 切走页面或关闭窗口时调用，避免 Timeline 与控制器一直存活。 */
     public void dispose() {
         if (refresh != null) {
             refresh.stop();
             refresh = null;
         }
+    }
+
+    /** D 的 MainController 通过 AutoCloseable 回收各页面控制器，因此实现的签名与 dispose 一致。 */
+    @Override
+    public void close() {
+        dispose();
     }
 
     @FXML
