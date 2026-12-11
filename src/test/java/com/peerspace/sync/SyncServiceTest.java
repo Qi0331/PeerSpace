@@ -345,6 +345,89 @@ class SyncServiceTest {
         assertTrue(Files.isRegularFile(root.resolve("big.bin")), "取消订阅必须保留已落盘文件");
     }
 
+    /**
+     * 取消订阅必须压过"后台线程的迟到写回"：把 subscriptions 命名空间的 put 人为延迟，
+     * 就会在"同步刚启动"和"用户点取消"之间制造一个写回窗口。若不处理，取消成功后
+     * 记录会被写回，重启时出现幽灵订阅。
+     */
+    @Test
+    void unsubscribeWinsAgainstLateBackgroundPersist() throws Exception {
+        StateStore real = PersistenceModule.open(temp.resolve("slow").resolve("peerspace.db"));
+        StateStore slow = new SlowPutStore(real);
+        devices = new FakeDevices();
+        transfers = new FakeTransfers();
+        shares = new FakeShares();
+        service = SyncModule.create(devices, transfers, shares, new GsonCodec(), slow);
+
+        transfers.setRemote("rev-1", Map.of("big.bin", twoBlocks((byte) 1, (byte) 2)));
+        Path root = temp.resolve("慢订阅");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+
+        transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
+        service.sync(id);                       // 不等它结束
+        Thread.sleep(120L);                     // 让收尾进入"延迟写回"
+        service.unsubscribe(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        Thread.sleep(600L);                     // 等延迟的写回落地
+
+        assertTrue(real.get("sync.subscriptions", id.toString()).isEmpty(),
+                "取消订阅成功后，记录不得被后台线程写回（幽灵订阅）");
+        assertTrue(real.get("sync.baselines", id.toString()).isEmpty(), "基线与订阅一起清除");
+        assertTrue(service.subscriptions().isEmpty(), "内存快照也必须为空");
+        real.close();
+    }
+
+    /** 只把 sync.subscriptions 的写入延迟 300ms，用来放大"删除 vs 写回"的竞态窗口。 */
+    private static final class SlowPutStore implements StateStore {
+        private final StateStore delegate;
+
+        SlowPutStore(StateStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public java.util.Optional<String> get(String namespace, String key) {
+            return delegate.get(namespace, key);
+        }
+
+        @Override
+        public java.util.List<com.peerspace.contract.Contracts.StoredEntry> list(String namespace) {
+            return delegate.list(namespace);
+        }
+
+        @Override
+        public void put(String namespace, String key, String json) {
+            if ("sync.subscriptions".equals(namespace)) {
+                try {
+                    Thread.sleep(300L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            delegate.put(namespace, key, json);
+        }
+
+        @Override
+        public void remove(String namespace, String key) {
+            delegate.remove(namespace, key);
+        }
+
+        @Override
+        public void upsertHistory(HistoryItem item) {
+            delegate.upsertHistory(item);
+        }
+
+        @Override
+        public List<HistoryItem> searchHistory(String query, int limit, int offset) {
+            return delegate.searchHistory(query, limit, offset);
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
+        }
+    }
+
     @Test
     void autoCheckDetectsRemoteChangeAndSyncsWithoutUserAction() throws Exception {
         store = PersistenceModule.open(temp.resolve("db").resolve("peerspace.db"));
