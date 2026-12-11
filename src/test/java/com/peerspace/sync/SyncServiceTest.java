@@ -312,6 +312,39 @@ class SyncServiceTest {
         assertTrue(service.subscriptions().isEmpty());
     }
 
+    /** 取消失败且任务仍在运行时，必须保留订阅和任务关系，而不是静默清理。 */
+    @Test
+    void unsubscribeKeepsRelationshipWhenCancellationFails() throws Exception {
+        boot();
+        transfers.setRemote("rev-1", Map.of("big.bin", twoBlocks((byte) 1, (byte) 2)));
+        Path root = temp.resolve("订阅目录");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        transfers.gate(entered, release);
+        transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
+        CompletableFuture<Void> running = service.sync(id).toCompletableFuture();
+        assertTrue(entered.await(10, TimeUnit.SECONDS), "下载应已开始");
+
+        transfers.failControl = true;
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> service.unsubscribe(id).toCompletableFuture().get(10, TimeUnit.SECONDS));
+        assertTrue(service.subscriptions().stream().anyMatch(v -> v.id().equals(id)),
+                "取消失败时不得丢失订阅关系");
+        assertTrue(store.get("sync.subscriptions", id.toString()).isPresent(), "取消失败时保留持久关系");
+        assertTrue(store.get("sync.baselines", id.toString()).isPresent(), "取消失败时保留基线");
+
+        transfers.failControl = false;
+        release.countDown();
+        running.get(15, TimeUnit.SECONDS);
+        service.unsubscribe(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertTrue(service.subscriptions().isEmpty());
+        assertTrue(store.get("sync.subscriptions", id.toString()).isEmpty());
+        assertTrue(Files.isRegularFile(root.resolve("big.bin")), "取消订阅必须保留已落盘文件");
+    }
+
     @Test
     void autoCheckDetectsRemoteChangeAndSyncsWithoutUserAction() throws Exception {
         store = PersistenceModule.open(temp.resolve("db").resolve("peerspace.db"));
@@ -448,6 +481,7 @@ class SyncServiceTest {
         private volatile CountDownLatch gateEntered;
         private volatile CountDownLatch gateRelease;
         private volatile Manifest manifest = new Manifest(RESOURCE_ID, "资料", true, "rev-0", List.of());
+        private volatile boolean failControl;
         private volatile Map<String, byte[]> content = Map.of();
 
         void gate(CountDownLatch entered, CountDownLatch release) {
@@ -520,12 +554,16 @@ class SyncServiceTest {
         @Override
         public CompletionStage<Void> control(UUID id, Control control) {
             controls.add(control);
+            if (failControl) return CompletableFuture.failedFuture(new IllegalStateException("任务取消失败"));
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
         public List<TransferView> transfers() {
-            return List.of();
+            if (!failControl || specs.isEmpty()) return List.of();
+            DownloadSpec last = specs.getLast();
+            return List.of(new TransferView(last.id(), TransferKind.SUBSCRIPTION, Direction.RECEIVE, PEER_ID,
+                    "资料", TransferState.RUNNING, 0L, 0L, 0L, 0L, ""));
         }
 
         @Override

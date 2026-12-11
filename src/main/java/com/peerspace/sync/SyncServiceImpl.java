@@ -19,6 +19,7 @@ import static com.peerspace.contract.Contracts.TransferKind;
 import static com.peerspace.contract.Contracts.TransferState;
 import static com.peerspace.contract.Contracts.TransferView;
 
+import com.peerspace.contract.ContractRules;
 import com.peerspace.contract.Contracts.Codec;
 import com.peerspace.contract.Contracts.DeviceService;
 import com.peerspace.contract.Contracts.ShareService;
@@ -202,24 +203,33 @@ final class SyncServiceImpl implements SyncService {
     public CompletionStage<Void> unsubscribe(UUID id) {
         requireNonNull(id, "id");
         return supply(() -> {
-            Subscription subscription = subscriptions.remove(id);
+            Subscription subscription = subscriptions.get(id);
             if (subscription == null) {
                 return null;
             }
-            running.remove(id);
             UUID active = subscription.activeTaskId;
             if (active != null) {
                 try {
                     await(transfers.control(active, Control.CANCEL));
-                } catch (RuntimeException e) {
-                    // 任务可能已经终态或对端已离线：取消订阅本身必须继续完成，
-                    // 本地已落盘文件与下方清理不受影响（AGENTS.md 5.4.6）。
+                } catch (RuntimeException failure) {
+                    // 任务已经终态或对端已离线时可以继续清理；但取消失败且任务仍在运行时，
+                    // 必须先保留订阅与任务关系，否则会丢失对活动任务的管理入口（AGENTS.md 5.4.6）。
+                    if (taskStillRunning(active)) throw failure;
                 }
             }
-            store.remove(BASELINES, id.toString());
+            // 先删除持久关系，再移除内存记录：存储失败时保留订阅供用户重试。
             store.remove(SUBSCRIPTIONS, id.toString());
+            store.remove(BASELINES, id.toString());
+            subscriptions.remove(id, subscription);
+            running.remove(id);
             return null;
         });
+    }
+
+    private boolean taskStillRunning(UUID taskId) {
+        return transfers.transfers().stream()
+                .filter(view -> taskId.equals(view.id()))
+                .anyMatch(view -> !ContractRules.terminal(view.state()));
     }
 
     @Override
