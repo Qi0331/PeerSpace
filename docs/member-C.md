@@ -139,6 +139,38 @@ ShellIntegrationTest   Tests run: 1, Failures: 0, Errors: 0
 
 该测试只在临时联调分支，**不进入功能分支**（`integration/` 由 A 统一协调，AGENTS.md 2.1）。
 
+### 5.2 整程序启动验证（A 的集成分支，本机实测）
+
+在 `origin/integration/v1.1-bringup`（A 已合入四个模块 + `app/Main`）的只读 worktree 里实测：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 全量测试 | `Tests run: 136`，8 个失败，**全部可归因于本机沙箱**（见下） |
+| 启动 `com.peerspace.app.Main` | 启动成功，`--data-dir` 下生成 `.peerspace.lock` 与 **`peerspace.db`（24 KB）**，说明 `PersistenceModule.open` 与 schema v1 在真实组装路径里生效 |
+| 组装顺序 | 走到第 4 步 `network.start()` 失败 |
+
+失败原因已用独立探针证明（不是猜测）：
+
+```text
+step2 persistence ok (schema v1)
+step3 network module created
+  settings.downloadDir = <user.home>\Downloads\PeerSpace
+FAILED AT: java.io.IOException: Download directory is not writable
+```
+
+而同一 JVM 里：
+
+```text
+D:\...\_tmp\wprobe-... -> created, isDirectory=true, isWritable=FALSE
+```
+
+即本机沙箱中 `Files.isWritable()` 对**刚由该 JVM 成功创建**的目录恒返回 false。A 的 `NetworkNode.start()`
+其实已经先 `Files.createDirectories(...)` 再检查，逻辑正确；这是环境假失败。结论：**本机无法完成窗口级验收**，
+需要一台正常桌面会话的机器执行 `mvn javafx:run`。
+
+建议（转给 A，不是我能改的文件）：`Files.isWritable` 在 Windows ACL、网络盘、受限容器里都不可靠，
+改成"在目标目录里创建并删除一个探针文件"来判断可写，会比 `isWritable` 稳。
+
 ## 6. 测试证据（真机运行）
 
 命令：
