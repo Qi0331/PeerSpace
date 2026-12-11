@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.TableColumn?>
+<?import javafx.scene.control.TableView?>
+<?import javafx.scene.control.TextArea?>
+<?import javafx.scene.control.TextField?>
+<?import javafx.scene.layout.BorderPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.StackPane?>
+<?import javafx.scene.layout.VBox?>
+<BorderPane xmlns:fx="http://javafx.com/fxml/1"
+            fx:controller="com.peerspace.ui.history.HistoryController">
+    <top>
+        <VBox spacing="8.0" style="-fx-padding: 16;">
+            <Label text="历史记录" style="-fx-font-size: 20px; -fx-font-weight: bold;" />
+            <Label text="文件、文本与同步结果都保存在本机数据库，重启后仍可查询。" wrapText="true" />
+            <HBox spacing="8.0">
+                <TextField fx:id="searchField" promptText="按文件名、设备名或文本内容搜索" prefWidth="320"
+                           onAction="#search" />
+                <Button text="搜索" onAction="#search" />
+                <Button fx:id="previousButton" text="上一页" onAction="#previousPage" />
+                <Button fx:id="nextButton" text="下一页" onAction="#nextPage" />
+                <Label fx:id="pageLabel" />
+            </HBox>
+            <Label fx:id="feedbackLabel" wrapText="true" />
+        </VBox>
+    </top>
+    <center>
+        <StackPane>
+            <TableView fx:id="historyTable">
+                <columns>
+                    <TableColumn fx:id="timeColumn" text="时间" prefWidth="120" />
+                    <TableColumn fx:id="kindColumn" text="类型" prefWidth="60" />
+                    <TableColumn fx:id="directionColumn" text="方向" prefWidth="60" />
+                    <TableColumn fx:id="peerColumn" text="设备" prefWidth="120" />
+                    <TableColumn fx:id="titleColumn" text="名称或内容" prefWidth="200" />
+                    <TableColumn fx:id="stateColumn" text="状态" prefWidth="110" />
+                    <TableColumn fx:id="totalColumn" text="总字节" prefWidth="90" />
+                    <TableColumn fx:id="networkColumn" text="网络字节" prefWidth="90" />
+                    <TableColumn fx:id="pathColumn" text="本地路径" prefWidth="220" />
+                </columns>
+            </TableView>
+            <Label fx:id="emptyLabel" text="还没有历史记录，或没有匹配的结果。" wrapText="true"
+                   style="-fx-text-fill: #666;" />
+        </StackPane>
+    </center>
+    <bottom>
+        <VBox spacing="8.0" style="-fx-padding: 16;">
+            <HBox spacing="8.0">
+                <Button fx:id="copyButton" text="复制文本" onAction="#copyText" />
+                <Button fx:id="previewButton" text="快速预览" onAction="#preview" />
+            </HBox>
+            <TextArea fx:id="previewArea" editable="false" prefRowCount="6" wrapText="true"
+                      promptText="选中一条记录后可查看预览信息" />
+        </VBox>
+    </bottom>
+</BorderPane>

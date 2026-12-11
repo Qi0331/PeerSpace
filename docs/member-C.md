@@ -21,6 +21,9 @@
 | `sync/SyncPlanner.java` | 订阅差异计划算法（纯逻辑：无网络、不写盘） |
 | `sync/SyncPlan.java`, `sync/SyncBaseline.java`, `sync/SyncConflict.java` | 计划结果、文件基线、冲突项的不可变模型 |
 | `sync/SubscriptionRecord.java`, `sync/BaselineDocument.java` | 两个命名空间的持久化形态 |
+| `ui/sync/SubscriptionController.java` + `resources/fxml/sync/subscription.fxml` | 我的订阅页：检查更新、立即同步、自动/手动切换、两步确认取消订阅、500 ms 刷新 |
+| `ui/history/HistoryController.java` + `resources/fxml/history/history.fxml` | 历史记录页：搜索、分页、复制文本、复用 `PreviewService.local` 预览 |
+| `test/.../ui/sync/UiPagesTest.java` | 用**真实 JavaFX 工具包**加载两个页面的 FXML，验证控制器注入与控件绑定 |
 
 ## 2. 数据库设计
 
@@ -96,7 +99,22 @@
 - 后台线程完成时若订阅已被取消，**不得把记录写回**（有专门回归用例）。
 - 每轮真正执行的同步写一条 `HistoryKind.SYNC`（`Direction.RECEIVE`）历史，`networkBytes` 取 B 的任务统计。
 
-## 5. 测试证据（真机运行）
+## 5. 界面（F26/F27 与订阅管理）
+
+两个页面按 AGENTS.md 6.3 的固定路径与 `public XxxController(AppContext)` 构造，控制器只读服务快照并调度
+`CompletionStage`，所有取数、查询、预览都不在 JavaFX 线程上执行。
+
+| 页面 | 行为 |
+| --- | --- |
+| 我的订阅 | 订阅列表（名称/设备/本地目录/模式/状态/上次同步）、检查更新、立即同步、自动↔手动切换、取消订阅（**两步确认**：第一次点击只提示，第二次才执行，避免误删关系） |
+| 历史记录 | 按文件名/设备名/文本内容搜索、分页（每页 50）、复制文本到剪贴板、快速预览（复用 D 的 `PreviewService.local`，图片只显示元数据） |
+
+设计取舍：
+- 不自己弹确认对话框——AGENTS 规定全局确认弹窗属于 D 的 `ui/shell/`，所以取消订阅用**行内两步确认**。
+- 两页都提供 `dispose()`，供 D 的 MainView 切页时停掉 `Timeline` / 查询线程；这不是公共契约变更，只是控制器方法。
+- FXML 只用内联样式，不引用 D 的 `/css/app.css`，因此可独立加载与测试；统一配色由 D 的全局样式覆盖。
+
+## 6. 测试证据（真机运行）
 
 命令：
 
@@ -112,9 +130,27 @@ EnvironmentSmokeTest       Tests run: 2,  Failures: 0, Errors: 0, Skipped: 0
 SqliteStateStoreTest       Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
 SyncPlannerTest            Tests run: 11, Failures: 0, Errors: 0, Skipped: 0
 SyncServiceTest            Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
-Tests run: 41, Failures: 0, Errors: 0, Skipped: 0
+UiPagesTest  (默认跳过)     Tests run: 2,  Failures: 0, Errors: 0, Skipped: 2
+Tests run: 43, Failures: 0, Errors: 0, Skipped: 2
 BUILD SUCCESS
 ```
+
+界面用例需要图形环境，默认 `mvn clean test` 会跳过（GitHub Actions 的 windows-latest 没有交互桌面）。
+本机单独执行并实际通过 2/2：
+
+```powershell
+D:\deepseekharness\mvn-ui.cmd UiPagesTest
+# 等价于给测试 JVM 传：
+#   -Duser.home=<可写目录> -Djava.io.tmpdir=<可写目录> -Dpeerspace.uiTest=true
+```
+
+```text
+UiPagesTest   Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+```
+
+`UiPagesTest` 用**真实 JavaFX 工具包**启动 FX 线程、用 `FXMLLoader` + controller factory 加载两个 FXML，
+断言控制器类型被正确注入、`fx:id` 绑定到 `TableView`（6 列 / 9 列）、空状态提示可见、首屏查询完成后分页标签正确。
 
 `SqliteStateStoreTest`（13 项，真实 SQLite 文件库）：重启恢复、key 升序、UPSERT、删除、历史三元组幂等、稳定排序、中文检索与 `% _ \` 转义、分页越界、中文路径、`user_version=1` 幂等、高版本拒绝、8 线程并发写、关闭后拒绝、参数校验。
 
@@ -122,16 +158,17 @@ BUILD SUCCESS
 
 `SyncServiceTest`（10 项，真实 SQLite + 真实文件落盘 + 公共接口测试替身）：首传落盘并写基线/历史、手动检查只标记不下载、显式同步按块复用（校验 `reuseBlocks=[0]` 与 `baseSha256`）、本地修改冲突且不覆盖、离线标 `OFFLINE`、取消订阅清记录留文件、**下载中取消订阅发出 CANCEL 且不复活记录**、重启恢复订阅、**自动模式下 1 秒周期内自行检测并同步**（F18/F19）、未知订阅拒绝。
 
-## 6. 未完成 / 未测试 / 已知限制
+## 7. 未完成 / 未测试 / 已知限制
 
-- 订阅管理页与历史页（`ui/sync/`、`ui/history/`）未开始；依赖 D 的主窗口、`AppContext` 与统一 CSS。
-- 未与真实 A/B/D 实现联调：`SyncServiceTest` 用的是 test 目录内的替身（符合 AGENTS.md 第 8 节），**不能宣称已完成真实双机订阅**。
+- 两个页面已写完并通过真实加载测试，但**尚未接入 D 的 `MainView`**：D 的 `ui/shell/MainView.java`、`fxml/shell/main.fxml`、`css/app.css` 还没推上远端，六页导航与统一 CSS 无法验证。
+- 未与真实 A/B/D 实现联调：`SyncServiceTest` 用的是 test 目录内的替身（符合 AGENTS.md 第 8 节），`UiPagesTest` 用的是桩 `AppContext`，**不能宣称已完成真实双机订阅或真实整窗运行**。
+- 界面用例依赖图形环境，默认构建跳过；CI 不会覆盖它，T18「六页面 FXML 均加载」仍需在有桌面的机器上人工验收。
 - 自动检查周期固定 7 秒常量，尚未做成可配置项（契约没要求配置项，暂不加）。
 - `unsubscribe` 中取消运行任务的失败被有意忽略（任务可能已终态或对端已离线），取消订阅本身必须完成；该取舍尚未与组长确认是否可接受。
-- 大目录（近 10,000 entries）下每轮检查的哈希成本未做性能测量；`recent` 只对新增/变化文件重算，但首次仍会全量读盘。
-- 环境限制（非项目问题）：本机 Agent 沙箱不能写 `%USERPROFILE%\.m2`，构建加 `-Dmaven.repo.local=<工作区内路径>`；中文**用户名** Windows 未复现（本机用户名为 ASCII）。
+- 大目录（近 10,000 entries）下每轮检查的哈希成本未做性能测量；只对新增/变化文件重算，但首次仍会全量读盘。
+- 环境限制（非项目问题）：本机 Agent 沙箱不能写 `%USERPROFILE%\.m2`，且会话 `TEMP` 根目录不可用，构建脚本把本地仓库与测试 JVM 的临时目录都指到工作区；中文**用户名** Windows 未复现（本机用户名为 ASCII）。
 
-## 7. 复现步骤
+## 8. 复现步骤
 
 ```powershell
 # 需要 JDK 21 与 Maven 3.9.9；本机用 D:\deepseekharness\mvnps.cmd 包装
@@ -145,7 +182,7 @@ D:\deepseekharness\mvnps.cmd clean test
 D:\deepseekharness\mvnps.cmd test -Dtest='SqliteStateStoreTest,SyncPlannerTest,SyncServiceTest'
 ```
 
-## 8. 贡献说明
+## 9. 贡献说明
 
 - 本人（成员 C）审查并理解的部分：SQLite 单连接串行化与短事务的取舍；`user_version` 拒绝降级而非重建库；LIKE 通配符转义的必要性；三方比较（远端/本地/基线）每条分支对应的业务规则；块复用必须同索引的约束及其退化；订阅并发模型（每订阅单任务、重复触发合并、后台线程不得复活已取消订阅）。
 - 未修改公共契约、`pom.xml`、他人目录与已有测试；测试替身仅存在于 `src/test`；未跳过或删改任何断言。

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.TableColumn?>
+<?import javafx.scene.control.TableView?>
+<?import javafx.scene.layout.BorderPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.StackPane?>
+<?import javafx.scene.layout.VBox?>
+<BorderPane xmlns:fx="http://javafx.com/fxml/1"
+            fx:controller="com.peerspace.ui.sync.SubscriptionController">
+    <top>
+        <VBox spacing="8.0" style="-fx-padding: 16;">
+            <Label text="我的订阅" style="-fx-font-size: 20px; -fx-font-weight: bold;" />
+            <Label text="订阅其他设备发布的文件夹：自动或手动同步只传输发生变化的文件与数据块。" wrapText="true" />
+            <HBox spacing="8.0">
+                <Button fx:id="checkButton" text="检查更新" onAction="#check" />
+                <Button fx:id="syncButton" text="立即同步" onAction="#syncNow" />
+                <Button fx:id="autoButton" text="改为自动" onAction="#toggleAuto" />
+                <Button fx:id="unsubscribeButton" text="取消订阅" onAction="#unsubscribe" />
+            </HBox>
+            <Label fx:id="feedbackLabel" wrapText="true" />
+        </VBox>
+    </top>
+    <center>
+        <StackPane>
+            <TableView fx:id="subscriptionTable">
+                <columns>
+                    <TableColumn fx:id="nameColumn" text="订阅名称" prefWidth="160" />
+                    <TableColumn fx:id="peerColumn" text="发布设备" prefWidth="140" />
+                    <TableColumn fx:id="rootColumn" text="本地目录" prefWidth="260" />
+                    <TableColumn fx:id="modeColumn" text="模式" prefWidth="70" />
+                    <TableColumn fx:id="stateColumn" text="状态" prefWidth="260" />
+                    <TableColumn fx:id="lastSyncColumn" text="上次同步" prefWidth="110" />
+                </columns>
+            </TableView>
+            <Label fx:id="emptyLabel" text="还没有订阅。到「共享资源」页选择其他设备发布的文件夹进行订阅。"
+                   wrapText="true" style="-fx-text-fill: #666;" />
+        </StackPane>
+    </center>
+</BorderPane>
