@@ -111,8 +111,33 @@
 
 设计取舍：
 - 不自己弹确认对话框——AGENTS 规定全局确认弹窗属于 D 的 `ui/shell/`，所以取消订阅用**行内两步确认**。
-- 两页都提供 `dispose()`，供 D 的 MainView 切页时停掉 `Timeline` / 查询线程；这不是公共契约变更，只是控制器方法。
-- FXML 只用内联样式，不引用 D 的 `/css/app.css`，因此可独立加载与测试；统一配色由 D 的全局样式覆盖。
+- 两页都实现 `AutoCloseable`（`close()` → `dispose()`），因为 D 的 `MainController` 用
+  `if (loader.getController() instanceof AutoCloseable c) controllers.add(c)` 回收页面；不实现就会泄漏
+  `Timeline` 与查询线程。
+- FXML 只用内联样式，不引用 D 的 `/css/app.css`，因此可独立加载与测试；配色统一走 D 的全局样式。
+
+### 5.1 与 D 的 shell 集成（已实测）
+
+D 的 `MainController` 已经写好了导航映射，**不需要 C 改任何 shell 代码**：
+
+```java
+sync.setOnAction(e -> navigate(sync, "我的订阅", "/fxml/sync/subscription.fxml"));
+history.setOnAction(e -> navigate(history, "历史记录", "/fxml/history/history.fxml"));
+```
+
+控制器工厂是 `type.getConstructor(AppContext.class).newInstance(context)`，与我的两个公开构造函数匹配。
+
+在**临时联调分支**（`tmp/c-ui-integration`，合并了 `origin/feat/d-share-ui`）里用 D 的 `TestFixtures`
+装配真实 `AppContext`，实际加载 `fxml/shell/main.fxml` 并点击两个导航按钮：
+
+```text
+ShellIntegrationTest   Tests run: 1, Failures: 0, Errors: 0
+  ✓ 我的订阅页渲染出 6 列表格
+  ✓ 历史记录页渲染出 9 列表格
+  ✓ MainController.close() 正常回收两个控制器
+```
+
+该测试只在临时联调分支，**不进入功能分支**（`integration/` 由 A 统一协调，AGENTS.md 2.1）。
 
 ## 6. 测试证据（真机运行）
 
@@ -160,7 +185,7 @@ BUILD SUCCESS
 
 ## 7. 未完成 / 未测试 / 已知限制
 
-- 两个页面已写完并通过真实加载测试，但**尚未接入 D 的 `MainView`**：D 的 `ui/shell/MainView.java`、`fxml/shell/main.fxml`、`css/app.css` 还没推上远端，六页导航与统一 CSS 无法验证。
+- 两个页面已经在临时联调分支里验证可以接进 D 的 `MainView`（导航、渲染、回收都通过），但 **D 的分支尚未合入 `main`**，A 的 `com.peerspace.app.Main` 也未推送，因此还不能 `mvn javafx:run` 真跑整个程序，T18「六页面 FXML 均加载」仍需在有桌面的机器上人工验收。
 - 未与真实 A/B/D 实现联调：`SyncServiceTest` 用的是 test 目录内的替身（符合 AGENTS.md 第 8 节），`UiPagesTest` 用的是桩 `AppContext`，**不能宣称已完成真实双机订阅或真实整窗运行**。
 - 界面用例依赖图形环境，默认构建跳过；CI 不会覆盖它，T18「六页面 FXML 均加载」仍需在有桌面的机器上人工验收。
 - 自动检查周期固定 7 秒常量，尚未做成可配置项（契约没要求配置项，暂不加）。
