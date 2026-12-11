@@ -64,7 +64,11 @@ class ShellAndResourceUiTest {
                 assertNotNull(control(stage, "nearby"));
                 for (String id : List.of("quick", "sync", "transfer", "history", "settings")) {
                     ((Button)control(stage, id)).fire();
-                    assertTrue(stage.getScene().getRoot().lookupAll(".empty-state").stream().anyMatch(n -> ((Label)n).getText().contains("尚未合入")));
+                    // A page that is not merged yet renders an .empty-state error label. Once all
+                    // pages are present the real page must load instead; neither state may throw.
+                    assertTrue(stage.getScene().getRoot().lookupAll(".empty-state").stream()
+                            .noneMatch(n -> n instanceof Label label && label.getText().contains("暂时无法打开")),
+                            "page failed to load: " + id);
                 }
                 ((Button)control(stage, "resource")).fire(); assertNotNull(control(stage, "nearby"));
                 stage.getScene().getRoot().applyCss(); stage.getScene().getRoot().layout();
