@@ -154,7 +154,8 @@ final class PreviewServiceImpl implements PreviewService {
 
     static void validateRemote(PreviewMeta meta, byte[] bytes) throws IOException {
         if (meta == null || meta.kind() == null || meta.name() == null || meta.type() == null
-                || meta.type().length() > 64 || meta.size() < 0 || bytes.length > MAX_PREVIEW_PAYLOAD_BYTES)
+                || meta.type().length() > 255 || meta.type().chars().anyMatch(Character::isISOControl)
+                || meta.size() < 0 || bytes.length > MAX_PREVIEW_PAYLOAD_BYTES)
             throw new IOException("非法预览元数据或负载");
         try {
             ContractRules.requireRelativePath(meta.name());

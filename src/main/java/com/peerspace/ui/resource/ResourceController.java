@@ -27,7 +27,7 @@ public final class ResourceController implements AutoCloseable {
     @FXML private Button revoke, download, preview, subscribe, browse;
     private final PreviewPane previewPane = new PreviewPane();
     private Timeline snapshots;
-    private long selection;
+    private long selection, previewSelection;
     private boolean closed, browsing, refreshingDevices;
     public ResourceController(AppContext context) { this.context = Objects.requireNonNull(context); this.actions = new ResourceActions(context); }
     @FXML private void initialize() {
@@ -41,7 +41,8 @@ public final class ResourceController implements AutoCloseable {
         });
         mine.getSelectionModel().selectedItemProperty().addListener((o, a, b) -> updateButtons());
         nearby.getSelectionModel().selectedItemProperty().addListener((o, a, b) -> {
-            selection++; files.getItems().clear(); previewPane.clear(); updateButtons();
+            selection++; previewSelection++; activePeer = null; activeSource = null;
+            files.getItems().clear(); previewPane.clear(); updateButtons();
         });
         files.setPlaceholder(new Label("批准访问后可选择文件预览"));
         files.setCellFactory(v -> new ListCell<>() {
@@ -85,7 +86,7 @@ public final class ResourceController implements AutoCloseable {
         } catch (RuntimeException error) { status.setText("读取资源状态失败：" + PreviewPane.message(error)); }
     }
     private void resetRemoteSelection() {
-        selection++; activePeer = null; activeSource = null;
+        selection++; previewSelection++; activePeer = null; activeSource = null;
         nearby.getItems().clear(); files.getItems().clear(); previewPane.clear(); browsing = false; updateButtons();
     }
     private void updateButtons() {
@@ -115,6 +116,7 @@ public final class ResourceController implements AutoCloseable {
     @FXML private void browse() {
         Peer peer = devices.getValue(); if (peer == null) return;
         nearby.getItems().clear(); files.getItems().clear(); previewPane.clear();
+        previewSelection++;
         long version = ++selection; browsing = true; updateButtons(); status.setText("正在读取「" + peer.name() + "」的共享资源…");
         context.shares().browse(peer).whenComplete((resources, error) -> Platform.runLater(() -> {
             if (closed || version != selection) return;
@@ -131,11 +133,11 @@ public final class ResourceController implements AutoCloseable {
     }
     @FXML private void previewRemote() {
         Peer peer = devices.getValue(); ResourceInfo resource = nearby.getSelectionModel().getSelectedItem(); if (peer == null || resource == null) return;
-        long version = ++selection; status.setText("等待发布者批准预览…");
+        long version = ++previewSelection; status.setText("等待发布者批准预览…");
         context.shares().authorize(peer, resource.id(), AccessPurpose.PREVIEW)
             .thenCompose(source -> context.transfers().manifest(peer, source).thenApply(manifest -> new Authorized(source, manifest)))
             .whenComplete((authorized, error) -> Platform.runLater(() -> {
-                if (closed || version != selection) return;
+                if (closed || version != previewSelection) return;
                 if (error != null) { status.setText("预览授权失败：" + PreviewPane.message(error)); return; }
                 files.getSelectionModel().clearSelection();
                 files.getSelectionModel().selectedItemProperty().removeListener(fileSelection);
@@ -158,7 +160,11 @@ public final class ResourceController implements AutoCloseable {
     }
     @FXML private void previewLocal() {
         var chooser = new FileChooser(); chooser.setTitle("选择本地文件预览"); var file = chooser.showOpenDialog(window());
-        if (file != null) previewPane.show("本机", () -> context.preview().local(file.toPath()));
+        if (file != null) showLocalPreview(file.toPath());
+    }
+    private void showLocalPreview(Path file) {
+        previewSelection++;
+        previewPane.show("本机", () -> context.preview().local(file));
     }
     @FXML private void subscribe() {
         Peer peer = devices.getValue(); ResourceInfo resource = nearby.getSelectionModel().getSelectedItem(); if (peer == null || resource == null || !resource.directory()) return;

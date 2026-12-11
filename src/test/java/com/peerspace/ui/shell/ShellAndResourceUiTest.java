@@ -158,4 +158,40 @@ class ShellAndResourceUiTest {
             });
         }
     }
+    @Test void lateRemoteApprovalCannotReplaceNewlyChosenLocalPreview() throws Exception {
+        var manifestReply = new CompletableFuture<Manifest>(); var requested = new AtomicInteger();
+        var transfer = new com.peerspace.resource.TestFixtures.Transfers() {
+            @Override public CompletionStage<Manifest> manifest(Peer peer, SourceRef source) {
+                requested.incrementAndGet(); return manifestReply;
+            }
+        };
+        try (var node = new Node(temp, new com.peerspace.resource.TestFixtures.Store(), transfer)) {
+            node.shares.start(); Path local = Files.writeString(temp.resolve("本地.txt"), "local");
+            var resource = await(node.shares.publish(local)); node.transfers.remoteManifest = await(node.transfers.scan(resource.id(), local));
+            var view = fx(() -> {
+                var loader = MainView.loader("/fxml/resource/resource.fxml", context(node));
+                javafx.scene.Parent root = loader.load(); var stage = new Stage(); stage.setScene(new Scene(root, 1000, 650)); stage.show();
+                return new Object[]{stage, loader.getController()};
+            });
+            Stage stage = (Stage)view[0];
+            fx(() -> {
+                ((ComboBox<Peer>)control(stage, "devices")).setValue(PEER);
+                ((TableView<ResourceInfo>)control(stage, "nearby")).getItems().setAll(resource);
+                ((TableView<?>)control(stage, "nearby")).getSelectionModel().selectFirst();
+                ((Button)control(stage, "preview")).fire(); return null;
+            });
+            until(() -> !node.answers.isEmpty());
+            fx(() -> {
+                // Simulate the file already chosen by FileChooser, without automating a native picker.
+                var chosen = view[1].getClass().getDeclaredMethod("showLocalPreview", Path.class); chosen.setAccessible(true); chosen.invoke(view[1], local); return null;
+            });
+            until(() -> fx(() -> stage.getScene().getRoot().lookupAll(".code-preview").stream().anyMatch(n -> ((TextArea)n).getText().equals("本地预览"))));
+            node.answers.remove().complete(true);
+            until(() -> requested.get() == 1);
+            manifestReply.complete(node.transfers.remoteManifest);
+            fx(() -> null); fx(() -> null); // Drain authorization and already-completed preview callbacks.
+            fx(() -> { assertEquals("本地预览", ((TextArea)stage.getScene().getRoot().lookup(".code-preview")).getText());
+                ((AutoCloseable)view[1]).close(); return null; });
+        }
+    }
 }

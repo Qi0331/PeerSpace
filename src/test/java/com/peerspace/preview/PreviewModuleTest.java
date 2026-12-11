@@ -164,6 +164,14 @@ class PreviewModuleTest {
         service.close();
         assertThrows(ExecutionException.class, () -> await(service.local(temp.resolve("x"))));
     }
+    @Test void longUnsupportedExtensionStillShowsRemoteMetadata() throws Exception {
+        String extension = "x".repeat(100);
+        var metadata = new PreviewMeta("资料." + extension, extension, 123, 0, PreviewKind.METADATA_ONLY, false);
+        try (var service = service(temp, false, (p, op, body) -> new RpcReply(codec.encode(metadata), new byte[0]))) {
+            var result = await(service.remote(peer, source, metadata.name()));
+            assertEquals(metadata, result.meta()); assertEquals(0, result.bytes().length);
+        }
+    }
 
     @Test void queueIsBoundedAndCloseCompletesQueuedRequests() throws Exception {
         var entered = new CountDownLatch(1);

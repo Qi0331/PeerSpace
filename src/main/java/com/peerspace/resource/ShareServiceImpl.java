@@ -204,7 +204,9 @@ final class ShareServiceImpl implements ShareService {
     }
     private static Peer peer(RpcContext context) throws RpcFailure {
         if (context == null || context.remote() == null || context.remote().id() == null
-                || context.remote().name() == null || context.remote().name().length() > 255)
+                || context.remote().name() == null || context.remote().name().isBlank()
+                || context.remote().name().getBytes(StandardCharsets.UTF_8).length > 2048
+                || context.remote().name().chars().anyMatch(Character::isISOControl))
             throw new RpcFailure(ErrorCode.BAD_REQUEST, "缺少有效请求设备");
         return context.remote();
     }
@@ -322,8 +324,9 @@ final class ShareServiceImpl implements ShareService {
             throw new IOException("非法资源信息");
         try { ContractRules.requireRelativePath(info.name()); } catch (IllegalArgumentException e) { throw new IOException("非法资源名称", e); }
     }
-    private Peer online(UUID id) throws RpcFailure {
-        return devices.find(id).filter(p -> id.equals(p.id())).orElseThrow(() -> new RpcFailure(ErrorCode.NOT_FOUND, "设备已离线"));
+    private Peer online(UUID id) throws IOException {
+        // Local disappearance is transient; a remote NOT_FOUND means that resource no longer exists.
+        return devices.find(id).filter(p -> id.equals(p.id())).orElseThrow(() -> new IOException("设备已离线"));
     }
     private <T> T call(UUID peerId, Op op, Object body, Class<T> type) throws IOException {
         var response = rpc.call(online(peerId), op, codec.encode(body));
@@ -370,7 +373,7 @@ final class ShareServiceImpl implements ShareService {
                 if (response.source() != null) throw new RpcFailure(ErrorCode.BAD_REQUEST, "未批准响应泄露凭据");
                 if (response.decision() == Decision.REJECTED) throw new RpcFailure(ErrorCode.NOT_AUTHORIZED, "发布者拒绝了访问请求");
             } catch (RpcFailure e) {
-                if (e.code() != ErrorCode.BUSY && e.code() != ErrorCode.IO_ERROR && e.code() != ErrorCode.NOT_FOUND) {
+                if (e.code() != ErrorCode.BUSY && e.code() != ErrorCode.IO_ERROR) {
                     result.completeExceptionally(e); return;
                 }
             } catch (IOException e) {

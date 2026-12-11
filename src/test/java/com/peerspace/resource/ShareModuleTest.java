@@ -206,4 +206,44 @@ class ShareModuleTest {
             assertTrue(node.store.list("share.resources").isEmpty());
         } finally { scanner.gate.completeExceptionally(new java.io.IOException("test cleanup")); }
     }
+    @Test void validNetworkDeviceNameOver255CharactersCanBrowseShares() throws Exception {
+        try (var node = new Node(temp)) {
+            node.shares.start(); publish(node);
+            // A permits names whose complete discovery frame fits 2 KiB; 300 ASCII characters fit.
+            var namedPeer = new Peer(PEER.id(), "n".repeat(300), PEER.host(), PEER.port());
+            var response = node.request(Op.LIST_SHARES, CODEC.encode(new Empty()), namedPeer);
+            assertEquals(1, CODEC.decode(response.bodyJson(), ResourceList.class).resources().size());
+        }
+    }
+    @Test void removedResourceFailsAuthorizationImmediatelyInsteadOfPollingFor90Seconds() throws Exception {
+        try (var node = new Node(temp)) {
+            node.shares.start();
+            var result = node.shares.authorize(PEER, UUID.randomUUID(), AccessPurpose.DOWNLOAD);
+            var error = assertThrows(ExecutionException.class, () -> result.toCompletableFuture().get(2, TimeUnit.SECONDS));
+            assertEquals(ErrorCode.NOT_FOUND, ((RpcFailure)error.getCause()).code());
+        }
+    }
+    @Test void lostAccessResponseRetriesSameIdWithoutRepeatingApproval() throws Exception {
+        try (var server = new Node(temp)) {
+            server.shares.start(); var resource = publish(server);
+            var requests = new java.util.concurrent.atomic.AtomicInteger();
+            var seenIds = ConcurrentHashMap.<UUID>newKeySet();
+            RpcClient transport = (peer, op, body) -> {
+                if (op == Op.ACCESS_REQUEST) {
+                    seenIds.add(CODEC.decode(body, AccessRequest.class).id());
+                    var response = server.request(op, body, PEER);
+                    if (requests.getAndIncrement() == 0) throw new java.io.IOException("test lost response");
+                    return response;
+                }
+                return server.request(op, body, PEER);
+            };
+            try (var client = ShareModule.create(transport, (op, handler) -> {}, CODEC,
+                    new Devices(temp), new Transfers(), new Registry(), new Store(), approval -> CompletableFuture.completedFuture(false))) {
+                client.start(); var result = client.authorize(PEER, resource.id(), AccessPurpose.DOWNLOAD);
+                waitAnswer(server).complete(true);
+                assertEquals(resource.id(), await(result).id());
+                assertEquals(2, requests.get()); assertEquals(1, seenIds.size()); assertEquals(1, server.approvals.get());
+            }
+        }
+    }
 }
