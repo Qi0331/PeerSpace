@@ -63,6 +63,8 @@ sequenceDiagram
 
 ## 需要组长处理
 
-- GitHub API/网络恢复后检查 `feat/b-transfer`、`feat/c-sync-db`、`feat/d-share-ui` 和现有 PR；当前本地只看到 `main` 与 `draft/a-network`。
+- 2026-12-11 已实际获取 `feat/b-transfer`（`b340a883`）、`feat/c-sync-db`（`1a3b6be2`）、`feat/d-share-ui`（`f0838052`）和 PR #1；公共契约、POM 与 CI 文件在四个分支均与 `main` 一致，未发现未批准的契约变化。
+- 四个分支已在独立 worktree 合并且无冲突；全工程测试最初因 JavaFX 工具包单例出现 1 个错误、2 个跳过，已由 A 的 `pom.xml` 测试隔离修复。
 - 确认四人 M0 证据后再创建 `contract-v1.1.0`，并从已批准基线建立正式 `feat/a-network`。
 - B/C/D 工厂齐全后，按 `AGENTS.md` 3.2 接入正式 `Main`，不要把测试替身带入生产。
+- 本表状态仍未把同机回环、测试替身或单机 SQLite 当作真实双机/四机验收。

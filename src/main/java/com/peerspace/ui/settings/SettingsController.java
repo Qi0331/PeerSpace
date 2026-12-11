@@ -38,9 +38,16 @@ public final class SettingsController {
         saveButton.setDisable(true); feedback.setText("正在保存…");
         CompletableFuture.supplyAsync(() -> {
             if (name.isEmpty() || name.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("设备名称无效");
-            Path path = Path.of(directory);
-            if (!path.isAbsolute() || !Files.isDirectory(path) || !Files.isWritable(path)) throw new IllegalArgumentException("请选择可写的绝对目录");
-            return new Settings(name, path.normalize(), count, sync);
+            Path path;
+            try { path = Path.of(directory); }
+            catch (RuntimeException e) { throw new IllegalArgumentException("目录路径无效"); }
+            if (!path.isAbsolute()) throw new IllegalArgumentException("请选择绝对目录");
+            path = path.normalize();
+            // The service creates a missing directory and reports an explicit failure when it
+            // cannot be created or written; the page must not reject a valid but not-yet-existing
+            // download directory (A-06).
+            if (Files.exists(path) && !Files.isDirectory(path)) throw new IllegalArgumentException("目标路径不是目录");
+            return new Settings(name, path, count, sync);
         }).thenCompose(context.devices()::updateSettings).whenComplete((unused, error) -> Platform.runLater(() -> {
             saveButton.setDisable(false);
             feedback.setText(error == null ? "设置已保存" : "保存失败：" + rootMessage(error));

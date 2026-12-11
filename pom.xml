@@ -16,7 +16,20 @@
   </dependencies>
   <build><plugins>
     <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
-    <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>
+    <plugin>
+      <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version>
+      <configuration>
+        <!-- The JavaFX toolkit is a process-wide singleton and UI tests may call Platform.exit().
+             A fresh JVM per test class keeps page-load tests from poisoning later GUI tests. -->
+        <forkCount>1</forkCount>
+        <reuseForks>false</reuseForks>
+        <systemPropertyVariables>
+          <!-- C's subscription/history page tests require graphical JavaFX; run them by default
+               instead of silently skipping GUI coverage. Use -Dpeerspace.uiTest=false to opt out. -->
+          <peerspace.uiTest>true</peerspace.uiTest>
+        </systemPropertyVariables>
+      </configuration>
+    </plugin>
     <plugin><groupId>org.openjfx</groupId><artifactId>javafx-maven-plugin</artifactId><version>0.0.8</version><configuration><mainClass>com.peerspace.app.Main</mainClass></configuration></plugin>
   </plugins></build>
 </project>
