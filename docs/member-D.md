@@ -1,70 +1,194 @@
-# 成员 D 开发记录
+# 成员 D：资源共享与界面交付记录
 
-## D1：F23–F25 预览服务（2026-12-10）
+## 本次交付概况
 
-- 角色：D，资源共享与界面。
-- 分支：`feat/d-share-ui`。
-- 基线：`89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`，从 `origin/main` 创建。
-- 开工依据：成员收到组长创建分支并开始开发的通知。
-- 范围：先交付可独立审查的预览服务，后续小步实现共享授权、资源大厅、审批队列及主窗口。
-- 公共接口、协议、数据库 schema、POM 及原测试：均未修改。
+- 角色：D（资源共享与界面）。
+- 开发分支：`feat/d-share-ui`。
+- 统一基线：`89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`。
+- 初次预览提交：`0601c824aa3d94218fe367385320817914a7afb9`（2026-12-10）。
+- 本轮完成日期：2026-12-11。
+- 本轮范围：补齐 D 负责的生产模块与界面，覆盖 F13–F16、F23–F25；资源下载使用 B 的服务、订阅入口使用 C 的服务，不重写其业务。
+- 公共契约、协议、POM、数据库 schema、原有基线测试及其他成员目录：均未修改。
 
-### 文件与依赖
+本记录中的“完成”指 D 自身生产代码、模块测试和本机联调交付；不等于整个 PeerSpace 已组装完成或四设备验收通过。
 
-生产代码仅位于 `src/main/java/com/peerspace/preview/`：
+## 1. 产出及路径所有权
 
-- `PreviewModule`：契约规定的 `create(RpcClient, RpcRouter, Codec, SourceRegistry)` 工厂。
-- `PreviewServiceImpl`：实现 `PreviewService`，注册 `PREVIEW`，处理路径与远端响应校验、后台调度、关闭。
-- `AbstractPreviewHandler`：复用元数据读取、文件变化检查和内容解码失败时降级逻辑。
-- `ImagePreviewHandler`：PNG/JPG 格式识别、尺寸检查、采样读取、PNG 缩略图输出。
-- `TextPreviewHandler`：有界 UTF-8 读取及字符边界截断。
+| 路径 | 作用 |
+| --- | --- |
+| `src/main/java/com/peerspace/resource/ShareModule.java` | 契约规定的共享模块工厂 |
+| `src/main/java/com/peerspace/resource/ShareServiceImpl.java` | 发布、恢复、浏览、审批协议、凭据及撤权 |
+| `src/main/java/com/peerspace/resource/ResourcePaths.java` | 资源路径与重解析点检查 |
+| `src/main/java/com/peerspace/preview/` | 本地/远程图片、文本、代码和文件信息服务（此前 D1 提交） |
+| `src/main/java/com/peerspace/ui/shell/` | MainView、MainController、ApprovalModule、全局审批队列 |
+| `src/main/java/com/peerspace/ui/resource/` | ResourceController、下载编排 ResourceActions、公共 PreviewPane |
+| `src/main/resources/fxml/shell/main.fxml` | 一个主窗口、六项导航、页面容器 |
+| `src/main/resources/fxml/resource/resource.fxml` | 附近共享、我的发布、文件清单及右侧预览 |
+| `src/main/resources/css/app.css` | 统一浅色样式、导航、按钮、状态与等宽预览 |
+| `src/test/java/com/peerspace/preview/` | 预览测试 |
+| `src/test/java/com/peerspace/resource/` | 共享测试、测试替身和可选真实模块联调入口 |
+| `src/test/java/com/peerspace/ui/resource/` | 下载规划与不覆盖测试 |
+| `src/test/java/com/peerspace/ui/shell/` | 真实 JavaFX 窗口、FXML、导航、审批与预览交互测试 |
 
-新增测试：`src/test/java/com/peerspace/preview/PreviewModuleTest.java`。只依赖公共契约；测试中的 Codec、RPC 和授权注册表替身不进入生产代码。未合并 A/B 尚在其他远端分支中的实现。
+跨模块仅使用 `Contracts.*`。没有新增生产 Main、数据库实现、传输执行器或网络协议；测试替身全部位于 test 目录。`RealModulesSmoke` 是 test-only main，不是第二个应用入口。
 
-### 行为与实现原理
+## 2. 工厂与组装说明（供 A 使用）
 
-1. 本地与远程预览统一经过一个后台执行器，单个运行任务、8 个排队名额；队列满返回 BUSY。UI 应异步订阅结果，不能在 JavaFX 线程等待。关闭后拒绝新请求，并使未完成调用异常完成。
-2. PNG/JPG 先用 ImageReader 检查真实格式、字节大小、长边及像素数，再用 subsampling 缩小读取；缩略图最长边不超过 1024，编码输出不超过 1 MiB。伪装扩展名、损坏或超限图片降级为元数据。
-3. 文本和常见代码扩展名只读取至多 64 KiB 加 1 个探测字节；UTF-8 解码器保留完整字符边界，超限设置 truncated。非法 UTF-8 降级为元数据。HTML 等仅作为纯文本，不执行。
-4. 未支持格式仅返回文件信息；文件缺失、目录目标、读取前后文件身份/大小/修改时间变化明确失败。
-5. 远程只允许 SHARE 类型，要求相对路径和共享凭据，经 SourceRegistry 按请求设备解析授权。单文件根名必须精确匹配；目录请求只能访问根内文件。逐级检查链接及 Windows 重解析点，读取前后复查真实路径。
-6. 接收远程数据时复制负载并验证元数据、UTF-8、大小、真实 PNG 格式与缩略图尺寸；图片在尺寸检查后进行有界解码验证，不信任对方声明。返回元数据不含本地绝对路径。
-7. PreviewMeta 沿用契约中的字段，来源由调用方持有的 Peer/本地上下文关联，未增加 DTO 字段。
+以下已有签名完全保持 AGENTS.md：
 
-### 实际验证
-
-环境：Windows 11 x64，JetBrains JDK 21.0.6，Maven 3.9.16。当前 PowerShell 进程设置 JAVA_HOME 和 PATH，未修改系统环境变量。
-
-```powershell
-git fetch origin
-git switch -c feat/d-share-ui origin/main
-git branch --unset-upstream
-mvn -B -ntp clean test
+```java
+ShareModule.create(rpc, router, codec, devices, transfers, sources, store, approval);
+PreviewModule.create(rpc, router, codec, sources);
+ApprovalModule.create();                 // FX 线程
+MainView.show(stage, appContext);         // FX 线程
 ```
 
-最后一次完整运行：
+共享模块工厂只注册 LIST_SHARES、ACCESS_REQUEST、ACCESS_STATUS 和 SHARE resolver，不监听端口。预览工厂注册 PREVIEW。`shares.start()` 在后台恢复发布和授权，完成前 handler 返回 BUSY；继续遵守 shares → transfers → network → sync 的启动顺序与契约中的逆序关闭流程。
+
+`MainView` 为每个 FXML controller 通过 `public XxxController(AppContext)` 注入同一个上下文，不创建业务服务。已按规定路径接入六页。A/B/C 页面没有合入 D 分支时显示明确的“页面尚未合入”错误，未伪造其功能。A 组装正式应用时不需修改 D 的路由约定。
+
+主窗口隐藏时停止 D 页面定时器并关闭全局审批队列；业务服务仍由 A 按契约生命周期关闭。`ApprovalModule.create()` 返回的实际服务也实现 AutoCloseable，便于启动失败时释放已创建审批服务。
+
+## 3. 功能实现及原理
+
+### F13–F15：发布与浏览
+
+- 文件与文件夹均可主动发布、取消；发布前 UI 说明资源元数据对局域网可见，内容仍需批准。
+- 复用 B 的 `TransferService.scan` 获取清单和大小快照，不另写生产扫描/哈希算法。
+- 发布相同本地路径保留稳定 UUID，并发重复发布也只保留一项；取消后重新发布使用新 UUID。
+- LIST_SHARES 只包含 ResourceInfo，不含绝对路径或 token；附近资源按在线设备手动浏览/刷新。
+- 资源和设备 UI 使用 500ms 非阻塞服务快照刷新。资源失效、离线、空列表、等待授权和失败均有文字状态。
+
+### F16：授权与下载
+
+- ACCESS_REQUEST 先持久化 PENDING 并立即返回，再异步排队审批；约每 1 秒轮询 ACCESS_STATUS，网络暂时失败仍用同一业务 ID 重试。
+- 同设备、同 ID、同参数不重复弹窗；同 ID 参数不同拒绝。STATUS 与凭据均核对请求设备 UUID。
+- 批准使用 SecureRandom 生成 32 字节、Base64 URL-safe 无填充 token，绑定资源与设备；持续访问范围在确认框说明。
+- 默认审批超时 60 秒。拒绝、窗口关闭、超时均拒绝访问；重启后 PENDING 转为 REJECTED，ACCEPTED 保留原凭据。
+- 取消发布先移除持久资源，再撤销授权；即使后续清理授权记录失败，资源不存在时也不能使用旧 token，重启仍拒绝。
+- 持久化失败明确抛异常；后台审批落盘失败后服务拒绝继续访问，不能把内存批准冒充已持久化成功。
+- ResourceActions 按 authorize → B.manifest → 全量 FilePlan → B.download 编排下载。只负责选择不覆盖的目标名称和生成计划，不执行文件传输或写传输历史。
+- 文件重名选 `文件 (1).扩展名`；目录选独立新根，保留相对结构和空目录。名称在任务终态前由页面编排器保留，避免并发选到同名；B 仍负责实际写盘时的冲突检查。
+- 订阅按钮仅对目录启用，选择本地目录后调用 `context.sync().subscribe(peer, resourceInfo, localRoot, autoDefault)`，不实现 C 的同步算法。
+
+### F23–F25：预览与文件信息
+
+- AbstractPreviewHandler 复用元数据、文件变化检查与解码失败降级；ImagePreviewHandler 和 TextPreviewHandler 使用真实继承及多态。
+- 图片只处理 PNG/JPG：先检查实际格式和契约的文件大小、长边、像素数，再以 subsampling 读取；PNG 缩略图最长边 ≤1024，负载 ≤1 MiB。
+- 文本/代码按 UTF-8 有界读取，最多 64 KiB，加 1 字节探测截断，保留完整字符边界；界面等宽、只读显示，不执行 HTML 或代码。
+- 不支持、损坏或超限内容降级为文件信息；文件名、类型、大小、修改时间及本地/远端来源明确显示。
+- 远程必须为经 SHARE resolver 验证的资源。请求与真实路径限定在授权根；链接、Windows 目录联接点及非法相对路径拒绝。
+- 接收端再次验证远端元数据、UTF-8、负载长度和真实 PNG 头/尺寸，再交给 JavaFX 显示。
+- 预览服务每实例只有 1 个解码任务和 8 个排队名额。PreviewPane 只保留正在运行与最新待选请求，忽略旧结果，快速切换不会不断堆积预览任务。
+
+### 公共 UI
+
+- 一个 Stage、六项导航、FXML 页面容器，统一 `/css/app.css`，最小窗口 1000×650。
+- 资源页分为附近共享与我的发布，右侧统一预览组件；提供文件/目录发布、取消发布、浏览、下载、远程/本地预览、订阅入口。
+- 全局审批队列最多 64 项，FX 线程依次 `Alert.show()`，不使用 showAndWait 阻塞网络 worker。窗口隐藏与应用关闭也使等待结果完成为 false。
+- 文件检查、扫描、RPC、数据库操作均在后台；FX 回调只更新控件，不 join/get 服务 future。
+
+## 4. D 私有持久化格式
+
+仍由 C 的 StateStore 实现真实 SQLite，D 不直接执行 SQL。
+
+### `share.resources`
+
+key 为 resource UUID，JSON 字段：
+
+- `id`：资源 UUID；
+- `path`：仅本地使用的绝对路径字符串；
+- `info`：公共 ResourceInfo 的 id/name/directory/size/modifiedAt；
+- `publishedAt`：首次发布时间，Unix 毫秒。
+
+### `share.grants`
+
+key 为访问请求 UUID，JSON 字段：
+
+- `requestId`、`resourceId`、`peerId`：请求、资源与设备 UUID；
+- `purpose`：DOWNLOAD/PREVIEW/SUBSCRIBE；
+- `decision`：PENDING/ACCEPTED/REJECTED；
+- `token`：仅 ACCEPTED 时有效的本地授权凭据；
+- `createdAt`：Unix 毫秒。
+
+恢复时验证记录，损坏不能假装空数据库。失去对应资源的授权和未决请求恢复为拒绝。token 不打印、不进入列表或 Git；测试仅使用占位符和临时数据。
+
+## 5. 实际测试证据
+
+环境：Windows 11 x64；本机 JetBrains OpenJDK 21.0.6；Maven 3.9.16。沿用仓库外的会话环境脚本，不修改系统环境变量。
+
+```powershell
+git -c credential.helper=manager fetch origin
+git merge --ff-only origin/main
+mvn -B -ntp clean test
+git diff --check
+```
+
+完整测试结果：
 
 ```text
-ContractRulesTest:     5 passed
-EnvironmentSmokeTest: 2 passed
-PreviewModuleTest:   17 passed
-Tests run: 24, Failures: 0, Errors: 0, Skipped: 0
+ContractRulesTest          5
+EnvironmentSmokeTest      2
+PreviewModuleTest         17
+ShareModuleTest           15
+ResourceActionsTest        4
+ShellAndResourceUiTest     6
+Tests run: 49, Failures: 0, Errors: 0, Skipped: 0
 BUILD SUCCESS
 ```
 
-覆盖中文代码、UTF-8 截断、非法编码、空文件/缺失文件、PNG 采样、JPEG 转 PNG、损坏/伪装/超长边/超字节数图片、授权目录与单文件预览、越界路径、未授权及其他设备访问、OFFER 拒绝、格式错误请求、远端伪造负载、缓冲区复制、队列上限和重复关闭。Windows 实际创建目录联接点并验证根外访问被拒，测试后移除联接点。
+测试涵盖：文件/目录发布与并发幂等、资源列表隐私、授权设备绑定、重复请求、拒绝与实际运行超时、晚到批准不复活、取消发布与重启撤权、PENDING/ACCEPTED 恢复、存储异常、离线与关闭；下载交给 B、重名不覆盖、目录相对路径和空目录；以及原有预览和 SQLite/中文路径测试。
 
-原有 SQLite 和中文路径环境探针仍通过。原有 SLF4J NOP 提示仍存在，本次不修改依赖。
+JavaFX 测试真实启动 toolkit，加载两份 D 的 FXML、注入 AppContext 并显示窗口，测试六导航的路由/缺失反馈、资源浏览到文本预览、等宽只读显示、审批排队/允许/关闭/超时、快速切换丢弃旧结果。实际窗口截图为 `target/d-resource-ui.png`，已目视检查布局。测试需要可用图形会话，未用跳过测试掩盖缺少 GUI 环境。
 
-### 未完成、未测试及限制
+已修复测试发现的实际问题：订阅调用参数类型、controller 初始化次序、底层审批窗口隐藏后 future 不完成，以及下载目录创建前的链接检查。未修改旧测试或降低断言。
 
-- 尚未提供 ShareModule、审批 UI、资源大厅、主窗口及预览显示组件；本次不能视为 D 全模块完成。
-- 远程路由使用测试专用替身验证，未与 A 的真实 TCP、D 后续共享授权实现或 B 的传输实现联调，未进行真实双机测试。
-- 尚未验证 JavaFX 界面运行、快速切换预览时旧结果忽略和等宽文本显示；这些在 UI 实现阶段完成。
-- 静态链接及联接点拦截已实测；普通 Java 路径检查不能提供针对恶意本地进程并发替换父目录的完整原子性保障，不能声称已消除全部 TOCTOU 风险。
-- 后台 RPC 的连接/读取超时由 A 的 RpcClient 负责；关闭服务会完成调用方 future，运行中的第三方 RPC 是否立即停止依赖其超时与中断行为。
-- 无契约变更请求，无新增功能；数据库命名空间尚未使用。
+### A+B+D 真实 TCP 回环联调
 
-### 合并说明
+只读导出其他分支的现有源码，在仓库外 work 目录编译，没有将其他成员代码复制到 D 的生产目录、提交或修改。参与版本：
 
-本次仅新增 D 所有权路径，可独立构建；建议按 F23–F25 小范围审查并合入。A 组装应用时使用规定工厂，向 PreviewModule 注入同一个 SourceRegistry；D 的 SHARE resolver 后续负责凭据、设备绑定和取消发布撤权。完整应用入口仍由 A 负责。
+- A `origin/draft/a-network`：`bfacb5883979a3ec74753d618d004e6b2674bae4`。
+- B `origin/feat/b-transfer`：`b340a88315b5fdd73eb63273b98c38ddb3e3b6e2`。
+- D：本分支生产模块；测试入口 `com.peerspace.resource.RealModulesSmoke`。
+
+执行过程：
+
+```powershell
+git archive --format=zip --output=../work/a-network-smoke.zip origin/draft/a-network src/main/java/com/peerspace/network
+git archive --format=zip --output=../work/b-transfer-smoke.zip origin/feat/b-transfer src/main/java/com/peerspace/transfer
+# 解压到 ../work/real-module-sources；用当前 Surefire java.class.path 编译这些原样源码。
+javac -encoding UTF-8 -cp <Surefire classpath> -d ../work/real-module-classes <导出的 Java 文件>
+java -cp <real-module-classes + Surefire classpath> com.peerspace.resource.RealModulesSmoke <全新隔离目录>
+```
+
+实际通过 7 项检查：
+
+```text
+PASS real TCP resource browsing
+PASS real TCP authorized UTF-8 preview
+PASS real B file transfer completion
+PASS download SHA-256 equality
+PASS real B non-overwriting repeated download
+PASS real B folder download with empty directories
+PASS real TCP revoked credential rejected
+```
+
+该联调使用两套真实 A 网络与 B 传输实例、不同 TCP 端口/数据目录、关闭 UDP；StateStore 和自动接受的 ApprovalService 仅为 test-only 替身。不能冒充 C 的真实数据库联调、真实用户审批或两台物理电脑测试。真实 JavaFX 审批另由上述 GUI 测试验证。
+
+## 6. 已知边界与后续组装验收
+
+1. D 的职责代码已齐，A 的 Main 与 C 的正式持久化/同步模块不在本分支中；未擅自补写。因此不能宣称当前 D 分支可直接 `mvn javafx:run` 启动完整产品。
+2. A/B 真实网络与传输回环已测；C 的 SQLite 实现、重启全链路、自动同步及四台真实设备仍需团队联调。原 EnvironmentSmokeTest 的 SQLite 中文路径探针通过，不等于 C 业务数据库已完成。
+3. D 窗口和资源页已真实加载。其他四页须由各所有者合入后再验证全部六页的最终 FXML；当前缺页提示是明确错误反馈。
+4. 静态路径、链接/联接点防护已测。Java 常规路径复查不能保证抵御恶意本地进程并发替换父目录的全部 TOCTOU 情况，不承诺强身份认证或传输加密。
+5. RPC 连接/读取超时与 B 的在途传输关闭遵循各模块实现；D 关闭会使自身等待 future 结束，不能保证第三方阻塞调用瞬间退出。
+6. 资源元数据为发布时快照，再次发布同一路径可刷新；文件内容由 B 每次清单检查，不把旧大小快照当作内容校验。
+7. 授权与资源记录设置 MAX_ENTRIES 上限，超限明确报错；不会无限接收等待任务。
+8. 原有 SLF4J NOP 日志提示、classpath 工程的 JavaFX unnamed-module 提示仍存在；依照统一技术栈未修改 POM、日志依赖或模块结构。
+9. 本地测试与回环不代替 GitHub Actions、真实双机/四机和最终打包验收；本轮未创建 PR 或声称远端 CI 通过。
+
+## 7. 合并与贡献说明
+
+建议组长按 D 路径审查后合并，不修改公共契约。A 的应用组装按第 2 节注入真实服务；C 的订阅/历史页面通过公共接口复用共享授权或预览。D 不访问其他模块私有命名空间。
+
+成员需要能解释：接口依赖与工厂注入、PreviewHandler 的继承和多态、有界线程池、JavaFX 线程回调、审批状态机与幂等、授权持久化及撤销、receiver-pull 下载编排、UTF-8 边界与图片采样、安全路径复查和实测局限。本记录是实现说明与测试证据，最终课程报告需由成员理解、审查并结合团队实测编写。
