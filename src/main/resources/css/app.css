@@ -1,0 +1,24 @@
+.root { -fx-font-family: "Microsoft YaHei UI", "Noto Sans", sans-serif; -fx-font-size: 13px; -fx-base: #ffffff; -fx-background-color: #f5f7fb; -fx-text-fill: #1e293b; -fx-accent: #377cf1; -fx-focus-color: #377cf1; }
+.sidebar { -fx-background-color: #14283f; }
+.brand { -fx-font-size: 26px; -fx-font-weight: bold; -fx-text-fill: #ffffff; }
+.sidebar-caption { -fx-text-fill: #b0c2d8; -fx-font-size: 11px; }
+.nav-button { -fx-background-color: transparent; -fx-text-fill: #dbe6f3; -fx-alignment: center-left; -fx-padding: 13 16; -fx-background-radius: 8; }
+.nav-button:hover { -fx-background-color: #213e5c; }
+.nav-selected { -fx-background-color: #285db0; -fx-text-fill: white; -fx-font-weight: bold; }
+.page-title { -fx-font-size: 24px; -fx-font-weight: bold; }
+.section-title { -fx-font-size: 15px; -fx-font-weight: bold; }
+.muted { -fx-text-fill: #5b6c80; }
+.button { -fx-cursor: hand; -fx-background-radius: 6; -fx-padding: 8 12; }
+.button:disabled { -fx-opacity: 0.45; }
+.primary-button { -fx-background-color: #2865d0; -fx-text-fill: #ffffff; }
+.primary-button:hover { -fx-background-color: #1c52b0; }
+.card { -fx-background-color: #ffffff; -fx-background-radius: 10; }
+.table-view, .list-view { -fx-border-color: #e0e7ef; -fx-border-radius: 5; -fx-background-radius: 5; }
+.table-view .column-header-background { -fx-background-color: #eef3fa; }
+.table-row-cell:empty { -fx-background-color: #ffffff; }
+.status-message { -fx-background-color: #eaf0fa; -fx-text-fill: #254875; -fx-padding: 10 12; -fx-background-radius: 6; }
+.empty-state { -fx-text-fill: #64748b; -fx-padding: 24; }
+.preview-pane { -fx-padding: 10 0; }
+.code-preview { -fx-font-family: "Consolas", "Cascadia Mono", monospace; -fx-font-size: 12px; }
+.detail-panel { -fx-background-color: #f5f7fb; }
+.tab-pane .tab-header-area .tab-header-background { -fx-background-color: transparent; }

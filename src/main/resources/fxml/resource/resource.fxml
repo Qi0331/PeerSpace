@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+<?import javafx.geometry.Insets?>
+<BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.peerspace.ui.resource.ResourceController">
+  <center>
+    <VBox spacing="14">
+      <TabPane tabClosingPolicy="UNAVAILABLE" VBox.vgrow="ALWAYS">
+        <tabs>
+          <Tab text="附近的共享">
+            <VBox spacing="12" styleClass="card">
+              <padding><Insets top="16" right="16" bottom="16" left="16"/></padding>
+              <Label fx:id="deviceStatus" styleClass="muted" wrapText="true"/>
+              <HBox spacing="10">
+                <ComboBox fx:id="devices" promptText="选择在线设备" maxWidth="Infinity" HBox.hgrow="ALWAYS"/>
+                <Button fx:id="browse" text="浏览 / 刷新" onAction="#browse"/>
+              </HBox>
+              <TableView fx:id="nearby" VBox.vgrow="ALWAYS" prefHeight="200">
+                <columns>
+                  <TableColumn fx:id="remoteName" text="共享资源" prefWidth="280"/>
+                  <TableColumn fx:id="remoteSize" text="大小" prefWidth="110"/>
+                </columns>
+              </TableView>
+              <HBox spacing="8">
+                <Button fx:id="download" text="下载" onAction="#download" styleClass="primary-button"/>
+                <Button fx:id="preview" text="预览" onAction="#previewRemote"/>
+                <Button fx:id="subscribe" text="订阅文件夹" onAction="#subscribe"/>
+              </HBox>
+              <Label text="资源中的文件" styleClass="section-title"/>
+              <ListView fx:id="files" prefHeight="150" VBox.vgrow="SOMETIMES"/>
+            </VBox>
+          </Tab>
+          <Tab text="我的发布">
+            <VBox spacing="12" styleClass="card">
+              <padding><Insets top="16" right="16" bottom="16" left="16"/></padding>
+              <Label text="只共享你主动选择的内容" styleClass="section-title"/>
+              <Label text="设备可看到资源信息。每次新访问申请都需要你的确认。" wrapText="true" styleClass="muted"/>
+              <HBox spacing="8">
+                <Button text="发布文件" onAction="#publishFile" styleClass="primary-button"/>
+                <Button text="发布文件夹" onAction="#publishFolder"/>
+                <Button fx:id="revoke" text="取消发布" onAction="#unpublish"/>
+              </HBox>
+              <TableView fx:id="mine" VBox.vgrow="ALWAYS">
+                <columns>
+                  <TableColumn fx:id="mineName" text="已发布资源" prefWidth="280"/>
+                  <TableColumn fx:id="mineSize" text="大小快照" prefWidth="110"/>
+                </columns>
+              </TableView>
+            </VBox>
+          </Tab>
+        </tabs>
+      </TabPane>
+      <Label fx:id="status" wrapText="true" minHeight="44" styleClass="status-message"/>
+    </VBox>
+  </center>
+  <right>
+    <VBox fx:id="previewHost" spacing="14" prefWidth="300" minWidth="230" styleClass="detail-panel">
+      <padding><Insets top="12" right="0" bottom="12" left="18"/></padding>
+      <Label text="文件详情与预览" styleClass="section-title"/>
+      <Button text="选择本地文件预览" onAction="#previewLocal"/>
+    </VBox>
+  </right>
+</BorderPane>
