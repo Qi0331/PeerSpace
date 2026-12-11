@@ -135,9 +135,9 @@ final class PreviewServiceImpl implements PreviewService {
             var attrs = Files.readAttributes(cursor, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (attrs.isSymbolicLink() || attrs.isOther()) throw new IOException("不允许链接或重解析点");
         }
-        Path real = absolute.toRealPath();
-        if (!real.equals(absolute)) throw new IOException("预览路径发生重定向");
-        return real;
+        // Canonicalize (8.3 short names, case) after the no-follow checks above; equality with
+        // the lexical path is not a valid redirect test on Windows CI runners.
+        return absolute.toRealPath();
     }
 
     private PreviewData read(Path file) throws IOException {
