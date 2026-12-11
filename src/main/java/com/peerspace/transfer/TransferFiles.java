@@ -188,8 +188,13 @@ final class TransferFiles {
         while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS))
             existing = existing.getParent();
         if (existing != null) {
+            // toRealPath also expands 8.3 short names (e.g. RUNNER~1) and normalizes case,
+            // so equality with the lexical path is not a valid redirect check. rejectLink
+            // above already rejects symlinks/reparse points component by component; here we
+            // only require the real path to stay inside the real root.
             Path real = existing.toRealPath(LinkOption.NOFOLLOW_LINKS);
-            if (!real.equals(existing)) throw new IOException("Reparsed path: " + existing);
+            Path baseReal = base.toRealPath(LinkOption.NOFOLLOW_LINKS);
+            if (!real.startsWith(baseReal)) throw new IOException("Reparsed path: " + existing);
         }
         return target;
     }
