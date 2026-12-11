@@ -142,4 +142,20 @@ class ShellAndResourceUiTest {
         assertThrows(IllegalStateException.class, ApprovalModule::create);
         assertThrows(IllegalStateException.class, () -> MainView.show(null, null));
     }
+    @Test void anotherDeviceJoiningDoesNotClearCurrentResourceSelection() throws Exception {
+        try (var node = new Node(temp)) {
+            node.shares.start(); var info = await(node.shares.publish(Files.writeString(temp.resolve("data.txt"), "data")));
+            Stage stage = fx(() -> { var window = new Stage(); MainView.show(window, context(node)); return window; });
+            fx(() -> { ((ComboBox<Peer>)control(stage, "devices")).setValue(PEER); ((Button)control(stage, "browse")).fire(); return null; });
+            until(() -> fx(() -> ((TableView<?>)control(stage, "nearby")).getItems().size() == 1));
+            fx(() -> { ((TableView<?>)control(stage, "nearby")).getSelectionModel().selectFirst(); return null; });
+            node.devices.online = List.of(PEER, new Peer(UUID.randomUUID(), "新设备", "127.0.0.2", 45455));
+            until(() -> fx(() -> ((ComboBox<?>)control(stage, "devices")).getItems().size() == 2));
+            fx(() -> {
+                assertEquals(PEER, ((ComboBox<?>)control(stage, "devices")).getValue());
+                assertEquals(info, ((TableView<?>)control(stage, "nearby")).getSelectionModel().getSelectedItem());
+                assertFalse(((Button)control(stage, "download")).isDisabled()); return null;
+            });
+        }
+    }
 }

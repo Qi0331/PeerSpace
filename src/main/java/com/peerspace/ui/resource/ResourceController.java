@@ -28,7 +28,7 @@ public final class ResourceController implements AutoCloseable {
     private final PreviewPane previewPane = new PreviewPane();
     private Timeline snapshots;
     private long selection;
-    private boolean closed, browsing;
+    private boolean closed, browsing, refreshingDevices;
     public ResourceController(AppContext context) { this.context = Objects.requireNonNull(context); this.actions = new ResourceActions(context); }
     @FXML private void initialize() {
         nameColumn(mineName); nameColumn(remoteName);
@@ -37,7 +37,7 @@ public final class ResourceController implements AutoCloseable {
         mine.setPlaceholder(new Label("尚未发布资源")); nearby.setPlaceholder(new Label("选择在线设备，点击浏览"));
         devices.setCellFactory(v -> peerCell()); devices.setButtonCell(peerCell());
         devices.valueProperty().addListener((o, old, value) -> {
-            selection++; nearby.getItems().clear(); files.getItems().clear(); previewPane.clear(); browsing = false; updateButtons();
+            if (!refreshingDevices) resetRemoteSelection();
         });
         mine.getSelectionModel().selectedItemProperty().addListener((o, a, b) -> updateButtons());
         nearby.getSelectionModel().selectedItemProperty().addListener((o, a, b) -> {
@@ -69,12 +69,24 @@ public final class ResourceController implements AutoCloseable {
             }
             var peers = context.devices().peers();
             if (!devices.getItems().equals(peers)) {
-                var selected = devices.getValue(); devices.getItems().setAll(peers);
-                if (selected != null) devices.setValue(peers.stream().filter(p -> p.id().equals(selected.id())).findFirst().orElse(null));
+                var selected = devices.getValue();
+                Peer replacement = selected == null ? null : peers.stream().filter(p -> p.id().equals(selected.id())).findFirst().orElse(null);
+                refreshingDevices = true;
+                try { devices.getItems().setAll(peers); devices.setValue(replacement); }
+                finally { refreshingDevices = false; }
+                if (selected != null && replacement == null) {
+                    resetRemoteSelection(); status.setText("所选设备已离线，重新上线后可再次浏览");
+                } else if (replacement != null && activePeer != null && activePeer.id().equals(replacement.id())) {
+                    activePeer = replacement;
+                }
             }
             deviceStatus.setText(peers.isEmpty() ? "暂无在线设备，可在快速互传中手动连接" : peers.size() + " 台设备在线");
             updateButtons();
         } catch (RuntimeException error) { status.setText("读取资源状态失败：" + PreviewPane.message(error)); }
+    }
+    private void resetRemoteSelection() {
+        selection++; activePeer = null; activeSource = null;
+        nearby.getItems().clear(); files.getItems().clear(); previewPane.clear(); browsing = false; updateButtons();
     }
     private void updateButtons() {
         revoke.setDisable(mine.getSelectionModel().getSelectedItem() == null);

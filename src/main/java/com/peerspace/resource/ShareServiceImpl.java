@@ -15,6 +15,8 @@ final class ShareServiceImpl implements ShareService {
     private final Object lock = new Object();
     private final Map<UUID, Published> resources = new LinkedHashMap<>();
     private final Map<UUID, Grant> grants = new LinkedHashMap<>();
+    private final Map<Path, PublicationFence> publications = new HashMap<>();
+    private static final class PublicationFence { int active; long version; }
     // Local JSON only. Paths never go through a network DTO.
     private record Published(UUID id, String path, ResourceInfo info, long publishedAt) {}
     private record Grant(UUID requestId, UUID resourceId, UUID peerId, AccessPurpose purpose,
@@ -123,10 +125,15 @@ final class ShareServiceImpl implements ShareService {
             if (path.getFileName() == null) throw new IOException("不能发布磁盘根目录");
             ContractRules.requireRelativePath(path.getFileName().toString());
             UUID id;
+            PublicationFence fence;
+            long expectedVersion;
             synchronized (lock) {
                 id = resources.values().stream().filter(p -> Path.of(p.path()).equals(path)).map(Published::id)
                         .findFirst().orElseGet(UUID::randomUUID);
+                fence = publications.computeIfAbsent(path, ignored -> new PublicationFence());
+                fence.active++; expectedVersion = fence.version;
             }
+            try {
             // Hashing/recursion belong to B. This background worker waits on B's asynchronous scanner.
             Manifest manifest;
             try { manifest = transfers.scan(id, path).toCompletableFuture().get(120, TimeUnit.SECONDS); }
@@ -144,6 +151,8 @@ final class ShareServiceImpl implements ShareService {
             validateInfo(info);
             synchronized (lock) {
                 requireReady();
+                if (fence.version != expectedVersion)
+                    throw new RpcFailure(ErrorCode.CONFLICT, "扫描期间资源已取消发布，请重新选择发布");
                 // Concurrent publication of the same path must retain its original UUID.
                 var existing = resources.values().stream().filter(p -> Path.of(p.path()).equals(path)).findFirst();
                 if (existing.isPresent() && !existing.get().id().equals(id)) return existing.get().info();
@@ -157,6 +166,9 @@ final class ShareServiceImpl implements ShareService {
                 resources.put(id, value); updateSnapshot();
             }
             return info;
+            } finally {
+                synchronized (lock) { if (--fence.active == 0) publications.remove(path, fence); }
+            }
         });
     }
 
@@ -167,7 +179,12 @@ final class ShareServiceImpl implements ShareService {
                 requireReady();
                 // Remove durable publication first. A crash or a later grant-write failure still revokes access.
                 store.remove(RESOURCES, id.toString());
-                resources.remove(id); updateSnapshot();
+                Published removed = resources.remove(id);
+                if (removed != null) {
+                    PublicationFence fence = publications.get(Path.of(removed.path()));
+                    if (fence != null) fence.version++;
+                }
+                updateSnapshot();
                 for (var grant : List.copyOf(grants.values())) if (grant.resourceId().equals(id)) {
                     var revoked = decided(grant, Decision.REJECTED, null);
                     grants.put(grant.requestId(), revoked);

@@ -182,4 +182,28 @@ class ShareModuleTest {
             assertEquals(1, ids.size()); assertEquals(1, node.shares.localResources().size());
         }
     }
+    @Test void unpublishPreventsLateScanFromRestoringPublication() throws Exception {
+        class DelayedScanner extends Transfers {
+            volatile boolean hold;
+            final CountDownLatch entered = new CountDownLatch(1);
+            final CompletableFuture<Manifest> gate = new CompletableFuture<>();
+            volatile Manifest scanned;
+            @Override public CompletionStage<Manifest> scan(UUID id, Path path) {
+                return super.scan(id, path).thenCompose(manifest -> {
+                    if (!hold) return CompletableFuture.completedFuture(manifest);
+                    scanned = manifest; entered.countDown(); return gate;
+                });
+            }
+        }
+        var scanner = new DelayedScanner();
+        try (var node = new Node(temp, new Store(), scanner)) {
+            node.shares.start(); var original = publish(node); scanner.hold = true;
+            var slowRefresh = node.shares.publish(file());
+            assertTrue(scanner.entered.await(5, TimeUnit.SECONDS));
+            await(node.shares.unpublish(original.id())); scanner.gate.complete(scanner.scanned);
+            assertThrows(ExecutionException.class, () -> await(slowRefresh));
+            assertTrue(node.shares.localResources().isEmpty());
+            assertTrue(node.store.list("share.resources").isEmpty());
+        } finally { scanner.gate.completeExceptionally(new java.io.IOException("test cleanup")); }
+    }
 }
