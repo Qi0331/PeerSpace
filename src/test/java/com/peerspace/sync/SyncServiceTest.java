@@ -113,6 +113,39 @@ class SyncServiceTest {
         fail("订阅未在超时内到达 " + expected + "，当前状态: " + service.subscriptions());
     }
 
+    /**
+     * 重复触发直到到达期望状态。
+     *
+     * <p>首次同步在后台线程执行时，新的 {@code check}/{@code sync} 会被"每订阅单任务"规则合并，
+     * 立即返回而不改变状态。因此断言前必须重试触发，否则在高负载下会读到旧状态（曾导致合体构建偶发失败）。
+     */
+    private void triggerUntil(UUID id, SyncState expected, java.util.function.Consumer<UUID> trigger)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + 20_000L;
+        RuntimeException last = null;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                trigger.accept(id);
+            } catch (RuntimeException failure) {
+                last = failure;
+            }
+            if (stateOf(id) == expected) {
+                return;
+            }
+            Thread.sleep(100L);
+        }
+        fail("在超时内未到达 " + expected + "，当前状态: " + stateOf(id)
+                + (last == null ? "" : "，最后一次触发异常: " + last));
+    }
+
+    private void checkNow(UUID id) {
+        service.check(id).toCompletableFuture().join();
+    }
+
+    private void syncNow(UUID id) {
+        service.sync(id).toCompletableFuture().join();
+    }
+
     private static byte[] twoBlocks(byte first, byte second) {
         byte[] data = new byte[2 * BLOCK_BYTES];
         for (int i = 0; i < BLOCK_BYTES; i++) {
@@ -157,9 +190,7 @@ class SyncServiceTest {
         awaitState(id, SyncState.UP_TO_DATE);
 
         transfers.setRemote("rev-2", Map.of("a.txt", "v2".getBytes(UTF_8)));
-        service.check(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
-
-        assertEquals(SyncState.UPDATE_AVAILABLE, stateOf(id));
+        triggerUntil(id, SyncState.UPDATE_AVAILABLE, this::checkNow);
         assertEquals(1, transfers.specs.size(), "手动模式下自动检查不得下载");
         assertEquals("v1", Files.readString(root.resolve("a.txt")));
     }
@@ -175,10 +206,8 @@ class SyncServiceTest {
         awaitState(id, SyncState.UP_TO_DATE);
 
         transfers.setRemote("rev-2", Map.of("big.bin", version2));
-        service.check(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
-        assertEquals(SyncState.UPDATE_AVAILABLE, stateOf(id));
-
-        service.sync(id).toCompletableFuture().get(30, TimeUnit.SECONDS);
+        triggerUntil(id, SyncState.UPDATE_AVAILABLE, this::checkNow);
+        triggerUntil(id, SyncState.UP_TO_DATE, this::syncNow);
 
         assertEquals(2, transfers.specs.size());
         DownloadSpec spec = transfers.specs.get(1);
@@ -201,9 +230,7 @@ class SyncServiceTest {
 
         Files.writeString(root.resolve("note.txt"), "我的本地修改", UTF_8);
         transfers.setRemote("rev-2", Map.of("note.txt", "v2".getBytes(UTF_8)));
-        service.check(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
-
-        assertEquals(SyncState.CONFLICT, stateOf(id));
+        triggerUntil(id, SyncState.CONFLICT, this::checkNow);
         assertEquals(1, transfers.specs.size(), "冲突文件不得进入下载");
         assertEquals("我的本地修改", Files.readString(root.resolve("note.txt"), UTF_8));
         assertTrue(store.searchHistory("", 200, 0).stream().anyMatch(h -> "CONFLICT".equals(h.state())));
@@ -218,9 +245,7 @@ class SyncServiceTest {
         awaitState(id, SyncState.UP_TO_DATE);
 
         devices.peer = null;
-        service.check(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
-
-        assertEquals(SyncState.OFFLINE, stateOf(id));
+        triggerUntil(id, SyncState.OFFLINE, this::checkNow);
         assertEquals(1, transfers.specs.size());
     }
 
