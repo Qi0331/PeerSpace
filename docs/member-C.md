@@ -192,7 +192,7 @@ Tests run: 43, Failures: 0, Errors: 0, Skipped: 2
 BUILD SUCCESS
 ```
 
-界面用例需要图形环境，默认 `mvn clean test` 会跳过（GitHub Actions 的 windows-latest 没有交互桌面）。
+界面用例需要图形环境：默认 `mvn clean test` 不执行它们；即使被 `-Dpeerspace.uiTest=true` 强制开启（主干的 pom 现在就是这样），一旦 JavaFX 工具包无法初始化（无桌面的 CI runner），用例会**自动降级为 skipped 而不是失败**，不会把构建弄红。`assumeTrue` 只跳过、不隐藏断言，真实图形环境下仍是完整 2/2。
 本机单独执行并实际通过 2/2：
 
 ```powershell
