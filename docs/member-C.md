@@ -168,6 +168,24 @@ D:\...\_tmp\wprobe-... -> created, isDirectory=true, isWritable=FALSE
 其实已经先 `Files.createDirectories(...)` 再检查，逻辑正确；这是环境假失败。结论：**本机无法完成窗口级验收**，
 需要一台正常桌面会话的机器执行 `mvn javafx:run`。
 
+### 5.3 真实双实例端到端验收（C 的验收矩阵，本机实测）
+
+在 `origin/integration/v1.1-bringup` 上、用**真实** A/B/C/D 工厂 + 真实 TCP（关闭发现、手动 127.0.0.1）+ 真实 SQLite
+跑 A 的 `TwoInstanceSmokeTest`，结果 **通过（8.0 秒）**，其中属于 C 的部分全部覆盖：
+
+| 验收项 | 断言 |
+| --- | --- |
+| F17 首次完整同步 | 订阅后 `UP_TO_DATE`，`a.txt` 与 2 块 `big.bin` 与源一致 |
+| F19 手动检查只标记 | `check` 后状态为 `UPDATE_AVAILABLE`，未下载 |
+| F21 增量块复用 | 改第二个 1 MiB 块后同步，订阅任务的 `networkBytes ≤ 1 MiB + 64 KiB` |
+| F22 冲突保留 | 本地与远端同时修改 → `CONFLICT`，本地内容未被覆盖 |
+| 远端删除保留副本 | 源删除 `a.txt` 后本地文件仍在 |
+| F26/F29 重启恢复 | 重启后订阅、历史、发布都还在，且可继续用新端口重连 |
+| F22 离线恢复 | 由 `SyncServiceTest.offlineSubscriptionRecoversWhenPublisherReturns` 覆盖：离线→`OFFLINE`，发布者回来自动转 `UPDATE_AVAILABLE` 并完成同步 |
+
+限制说明：本机 `Files.isWritable` 恒为 false（见下），验收时在一次性 worktree 里把 A 的 `NetworkNode`
+可写性判断临时换成"创建并删除探针文件"（**未推送、未进入任何分支**），其余代码与真实模块完全一致。
+
 建议（转给 A，不是我能改的文件）：`Files.isWritable` 在 Windows ACL、网络盘、受限容器里都不可靠，
 改成"在目标目录里创建并删除一个探针文件"来判断可写，会比 `isWritable` 稳。
 
