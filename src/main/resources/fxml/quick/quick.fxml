@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+<VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.peerspace.ui.quick.QuickController" spacing="10">
+    <Label text="快速互传" />
+    <HBox spacing="8"><TextField fx:id="host" promptText="IPv4 地址" /><TextField fx:id="port" prefWidth="90" /><Button text="手动连接" onAction="#connect" /></HBox>
+    <Label text="在线设备（可多选）" /><ListView fx:id="peers" prefHeight="130" />
+    <Label text="待发送文件或文件夹（可拖入）" /><ListView fx:id="sources" prefHeight="110" />
+    <HBox spacing="8"><Button text="选择文件" onAction="#chooseFiles" /><Button text="选择文件夹" onAction="#chooseDirectory" /><Button text="移除" onAction="#removeSource" /><Button text="发送文件" onAction="#sendFiles" /></HBox>
+    <TextArea fx:id="text" promptText="输入文本、链接或代码" prefRowCount="4" wrapText="true" />
+    <Button text="发送文本" onAction="#sendText" /><Label fx:id="feedback" wrapText="true" />
+</VBox>
