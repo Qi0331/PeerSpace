@@ -1,5 +1,23 @@
 # 成员 C 实现说明与交付记录
 
+## 0. 交付摘要（给组长 A）
+
+| 项 | 状态 |
+| --- | --- |
+| 分支 | `feat/c-sync-db`（已与 `origin/main` 同步，差异仅 C 的 16 个文件） |
+| 覆盖需求 | F17 F18 F19 F20 F21 F22 F26 F27 F29（含订阅页与历史页） |
+| 测试 | 44 项（`mvn clean test`：0 failures；2 个 GUI 用例按需开启） |
+| 真实模块验收 | `TwoInstanceSmokeTest` 通过：首传、增量块复用 ≤1 MiB+64 KiB、冲突保留、远端删除保留本地、重启恢复 |
+| 界面验收 | 真实主窗口逐页渲染 6 张 1180×760 PNG，C 的两页经人工核对无重叠/空框 |
+| 与各分支兼容 | 已合入 `origin/main`；另在临时 worktree 合入 B 的 `fix/b-windows-8dot3-paths` 后全部通过 |
+| 未做 | 合并进 `main`（需组长开 PR/合并）；CI 绿灯确认（本机无法访问 GitHub 构建页） |
+
+给组长的三条待办：
+1. 为 `feat/c-sync-db` 开 PR 并合并（差异只有 C 的文件，工作区干净）。
+2. PR #6 已追加两次提交：`228e244` 修幽灵订阅竞态、`0cd0026` 让 GUI 用例在无桌面时跳过（修 CI 红）。
+3. D 的 `fix/d-ui-test-integration` 与 `integration/v1.1-bringup` 在 `ShellAndResourceUiTest.java` 有冲突，属 D 的文件，需要 D 处理。
+
+
 角色：**C** —— 文件同步与数据库
 基线：`89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`（V1.1 契约基线）
 分支：`feat/c-sync-db`
