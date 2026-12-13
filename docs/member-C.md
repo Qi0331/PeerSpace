@@ -24,6 +24,7 @@
 | `ui/sync/SubscriptionController.java` + `resources/fxml/sync/subscription.fxml` | 我的订阅页：检查更新、立即同步、自动/手动切换、两步确认取消订阅、500 ms 刷新 |
 | `ui/history/HistoryController.java` + `resources/fxml/history/history.fxml` | 历史记录页：搜索、分页、复制文本、复用 `PreviewService.local` 预览 |
 | `test/.../ui/sync/UiPagesTest.java` | 用**真实 JavaFX 工具包**加载两个页面的 FXML，验证控制器注入与控件绑定 |
+| 本机快照（未入库） | `D:\deepseekharness\_shots\page-{resource,sync,history,transfer,quick,settings}.png`：加载真实主窗口后逐页渲染 1180×760 PNG，六页全部成功 |'
 
 ## 2. 数据库设计
 

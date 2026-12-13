@@ -111,8 +111,8 @@ class UiPagesTest {
         assertInstanceOf(TableView.class, table, "fx:id=subscriptionTable 必须注入到 TableView");
         assertEquals(6, ((TableView<?>) table).getColumns().size(), "订阅表应有 6 列");
 
-        Label empty = (Label) loader.getNamespace().get("emptyLabel");
-        assertTrue(empty.isVisible(), "没有订阅时应显示空状态提示");
+        assertInstanceOf(Label.class, ((TableView<?>) table).getPlaceholder(),
+                "没有订阅时应通过 TableView 的 placeholder 显示空状态提示");
         assertEquals(0, ((TableView<?>) table).getItems().size());
 
         ((SubscriptionController) loader.getController()).dispose();

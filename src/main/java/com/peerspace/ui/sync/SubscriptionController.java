@@ -50,7 +50,6 @@ public final class SubscriptionController implements AutoCloseable {
     @FXML private Button autoButton;
     @FXML private Button unsubscribeButton;
     @FXML private Label feedbackLabel;
-    @FXML private Label emptyLabel;
 
     public SubscriptionController(AppContext context) {
         this.context = Objects.requireNonNull(context, "context");
@@ -65,13 +64,16 @@ public final class SubscriptionController implements AutoCloseable {
         modeColumn.setCellValueFactory(cell -> value(cell.getValue().autoUpdate() ? "自动" : "手动"));
         stateColumn.setCellValueFactory(cell -> value(stateText(cell.getValue())));
         lastSyncColumn.setCellValueFactory(cell -> value(timeText(cell.getValue().lastSyncAt())));
+        subscriptionTable.setPlaceholder(emptyState("还没有订阅。到「共享资源」页选择其他设备发布的文件夹进行订阅。"));
         subscriptionTable.getSelectionModel().selectedItemProperty()
                 .addListener((ignored, oldValue, newValue) -> {
                     armedUnsubscribe = null;
                     feedbackLabel.setText("");
                     updateButtons(newValue);
                 });
-        updateButtons(null);
+        // 空文本时不占位：避免页面上出现一个空的提示框
+        feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
+        feedbackLabel.managedProperty().bind(feedbackLabel.visibleProperty());        updateButtons(null);
         refresh = new Timeline(new KeyFrame(Duration.millis(500), event -> refreshList()));
         refresh.setCycleCount(Timeline.INDEFINITE);
         refresh.play();
@@ -160,8 +162,6 @@ public final class SubscriptionController implements AutoCloseable {
         UUID selectedId = previous == null ? null : previous.id();
         List<SubscriptionView> snapshot = context.sync().subscriptions();
         subscriptionTable.getItems().setAll(snapshot);
-        emptyLabel.setVisible(snapshot.isEmpty());
-        emptyLabel.setManaged(snapshot.isEmpty());
         if (selectedId != null) {
             for (SubscriptionView view : snapshot) {
                 if (selectedId.equals(view.id())) {
@@ -200,6 +200,13 @@ public final class SubscriptionController implements AutoCloseable {
         return epochMillis <= 0 ? "从未同步" : TIME.format(Instant.ofEpochMilli(epochMillis));
     }
 
+    /** 空状态提示交给 TableView 的 placeholder，避免和自带的“表中无内容”叠在一起。 */
+    private static Label emptyState(String text) {
+        Label label = new Label(text);
+        label.setWrapText(true);
+        label.getStyleClass().add("empty-state");
+        return label;
+    }
     private static ReadOnlyStringWrapper value(String text) {
         return new ReadOnlyStringWrapper(text == null ? "" : text);
     }
