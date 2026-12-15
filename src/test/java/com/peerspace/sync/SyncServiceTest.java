@@ -138,6 +138,24 @@ class SyncServiceTest {
                 + (last == null ? "" : "，最后一次触发异常: " + last));
     }
 
+    // UP_TO_DATE is visible before the initial sync finishes persisting its history.
+    // Retry only a completed, coalesced trigger. Never enqueue a second live download.
+    private CompletableFuture<Void> startGatedSync(UUID id, CountDownLatch entered) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        CompletableFuture<Void> running = service.sync(id).toCompletableFuture();
+        while (!entered.await(20, TimeUnit.MILLISECONDS)) {
+            if (System.nanoTime() >= deadline) {
+                fail("下载应已开始，当前订阅：" + service.subscriptions());
+            }
+            if (running.isDone()) {
+                running.join();
+                assertEquals(SyncState.UP_TO_DATE, stateOf(id));
+                running = service.sync(id).toCompletableFuture();
+            }
+        }
+        return running;
+    }
+
     private void checkNow(UUID id) {
         service.check(id).toCompletableFuture().join();
     }
@@ -299,8 +317,7 @@ class SyncServiceTest {
         CountDownLatch release = new CountDownLatch(1);
         transfers.gate(entered, release);
         transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
-        CompletableFuture<Void> running = service.sync(id).toCompletableFuture();
-        assertTrue(entered.await(10, TimeUnit.SECONDS), "下载应已开始");
+        CompletableFuture<Void> running = startGatedSync(id, entered);
 
         service.unsubscribe(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
         release.countDown();
@@ -325,8 +342,7 @@ class SyncServiceTest {
         CountDownLatch release = new CountDownLatch(1);
         transfers.gate(entered, release);
         transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
-        CompletableFuture<Void> running = service.sync(id).toCompletableFuture();
-        assertTrue(entered.await(10, TimeUnit.SECONDS), "下载应已开始");
+        CompletableFuture<Void> running = startGatedSync(id, entered);
 
         transfers.failControl = true;
         assertThrows(java.util.concurrent.ExecutionException.class,
@@ -661,6 +677,9 @@ class SyncServiceTest {
         public CompletionStage<Void> control(UUID id, Control control) {
             controls.add(control);
             if (failControl) return CompletableFuture.failedFuture(new IllegalStateException("任务取消失败"));
+            if (control == Control.CANCEL && gateRelease != null) {
+                gateRelease.countDown();
+            }
             return CompletableFuture.completedFuture(null);
         }
 
