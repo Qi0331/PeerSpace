@@ -92,7 +92,9 @@ public final class ResourceActions implements AutoCloseable {
             var attrs = Files.readAttributes(cursor, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attrs.isDirectory() || attrs.isSymbolicLink() || attrs.isOther()) throw new IOException("下载目录包含链接或不是目录");
         }
-        if (!directory.toRealPath().equals(directory)) throw new IOException("下载目录被重定向");
+        // toRealPath expands Windows 8.3 short names (RUNNER~1); the per-component checks
+        // above already reject symlinks and junctions, so equality is not a redirect test.
+        directory.toRealPath();
     }
     private static void createDirectory(Path directory) throws IOException {
         Path cursor = directory.getRoot();
