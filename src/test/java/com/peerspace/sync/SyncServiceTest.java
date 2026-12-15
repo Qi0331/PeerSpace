@@ -429,6 +429,29 @@ class SyncServiceTest {
     }
 
     @Test
+    void offlineSubscriptionRecoversWhenPublisherReturns() throws Exception {
+        boot();
+        transfers.setRemote("rev-1", Map.of("a.txt", "v1".getBytes(UTF_8)));
+        Path root = temp.resolve("订阅目录");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+
+        // 发布者离线：只标 OFFLINE，不重试风暴
+        devices.peer = null;
+        triggerUntil(id, SyncState.OFFLINE, this::checkNow);
+
+        // 离线期间远端发生变化
+        transfers.setRemote("rev-2", Map.of("a.txt", "v2".getBytes(UTF_8)));
+
+        // 发布者恢复：重新发现同一 UUID 后应能继续检查与同步（F22）
+        devices.peer = PEER;
+        triggerUntil(id, SyncState.UPDATE_AVAILABLE, this::checkNow);
+        triggerUntil(id, SyncState.UP_TO_DATE, this::syncNow);
+
+        assertEquals("v2", Files.readString(root.resolve("a.txt")), "恢复后必须同步到最新内容");
+    }
+
+    @Test
     void autoCheckDetectsRemoteChangeAndSyncsWithoutUserAction() throws Exception {
         store = PersistenceModule.open(temp.resolve("db").resolve("peerspace.db"));
         devices = new FakeDevices();

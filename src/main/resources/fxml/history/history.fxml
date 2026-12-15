@@ -8,7 +8,7 @@
 <?import javafx.scene.control.TextField?>
 <?import javafx.scene.layout.BorderPane?>
 <?import javafx.scene.layout.HBox?>
-<?import javafx.scene.layout.StackPane?>
+
 <?import javafx.scene.layout.VBox?>
 <BorderPane xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.peerspace.ui.history.HistoryController">
@@ -28,8 +28,7 @@
         </VBox>
     </top>
     <center>
-        <StackPane>
-            <TableView fx:id="historyTable">
+        <TableView fx:id="historyTable">
                 <columns>
                     <TableColumn fx:id="timeColumn" text="时间" prefWidth="120" />
                     <TableColumn fx:id="kindColumn" text="类型" prefWidth="60" />
@@ -42,8 +41,6 @@
                     <TableColumn fx:id="pathColumn" text="本地路径" prefWidth="210" />
                 </columns>
             </TableView>
-            <Label fx:id="emptyLabel" text="还没有历史记录，或没有匹配的结果。" wrapText="true" styleClass="empty-state" />
-        </StackPane>
     </center>
     <bottom>
         <VBox spacing="10">

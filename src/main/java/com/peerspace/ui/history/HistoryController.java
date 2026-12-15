@@ -69,7 +69,6 @@ public final class HistoryController implements AutoCloseable {
     @FXML private Button previewButton;
     @FXML private Label pageLabel;
     @FXML private Label feedbackLabel;
-    @FXML private Label emptyLabel;
     @FXML private TextArea previewArea;
 
     public HistoryController(AppContext context) {
@@ -87,12 +86,15 @@ public final class HistoryController implements AutoCloseable {
         totalColumn.setCellValueFactory(cell -> value(bytes(cell.getValue().totalBytes())));
         networkColumn.setCellValueFactory(cell -> value(bytes(cell.getValue().networkBytes())));
         pathColumn.setCellValueFactory(cell -> value(cell.getValue().localPath() == null ? "" : cell.getValue().localPath()));
+        historyTable.setPlaceholder(emptyState("还没有历史记录，或没有匹配的结果。"));
         historyTable.getSelectionModel().selectedItemProperty().addListener((ignored, oldValue, newValue) -> {
             copyButton.setDisable(newValue == null || newValue.text() == null);
             previewButton.setDisable(newValue == null || newValue.localPath() == null);
             feedbackLabel.setText("");
         });
-        copyButton.setDisable(true);
+        // 空文本时不占位：避免页面上出现一个空的提示框
+        feedbackLabel.visibleProperty().bind(feedbackLabel.textProperty().isNotEmpty());
+        feedbackLabel.managedProperty().bind(feedbackLabel.visibleProperty());        copyButton.setDisable(true);
         previewButton.setDisable(true);
         search();
     }
@@ -182,9 +184,6 @@ public final class HistoryController implements AutoCloseable {
 
     private void apply(List<HistoryItem> items, int requestedOffset) {
         historyTable.getItems().setAll(items);
-        boolean empty = items.isEmpty();
-        emptyLabel.setVisible(empty);
-        emptyLabel.setManaged(empty);
         pageLabel.setText("第 " + (requestedOffset / PAGE_SIZE + 1) + " 页 · 本页 " + items.size() + " 条");
         previousButton.setDisable(requestedOffset == 0);
         nextButton.setDisable(items.size() < PAGE_SIZE);
@@ -239,6 +238,13 @@ public final class HistoryController implements AutoCloseable {
         return String.format(Locale.ROOT, "%.2f GiB", mib / 1024.0);
     }
 
+    /** 空状态提示交给 TableView 的 placeholder，避免和自带的“表中无内容”叠在一起。 */
+    private static Label emptyState(String text) {
+        Label label = new Label(text);
+        label.setWrapText(true);
+        label.getStyleClass().add("empty-state");
+        return label;
+    }
     private static ReadOnlyStringWrapper value(String text) {
         return new ReadOnlyStringWrapper(text == null ? "" : text);
     }

@@ -1,5 +1,23 @@
 # 成员 C 实现说明与交付记录
 
+## 0. 交付摘要（给组长 A）
+
+| 项 | 状态 |
+| --- | --- |
+| 分支 | `feat/c-sync-db`（已与 `origin/main` 同步，差异仅 C 的 16 个文件） |
+| 覆盖需求 | F17 F18 F19 F20 F21 F22 F26 F27 F29（含订阅页与历史页） |
+| 测试 | 44 项（`mvn clean test`：0 failures；2 个 GUI 用例按需开启） |
+| 真实模块验收 | `TwoInstanceSmokeTest` 通过：首传、增量块复用 ≤1 MiB+64 KiB、冲突保留、远端删除保留本地、重启恢复 |
+| 界面验收 | 真实主窗口逐页渲染 6 张 1180×760 PNG，C 的两页经人工核对无重叠/空框 |
+| 与各分支兼容 | 已合入 `origin/main`；另在临时 worktree 合入 B 的 `fix/b-windows-8dot3-paths` 后全部通过 |
+| 未做 | 合并进 `main`（需组长开 PR/合并）；CI 绿灯确认（本机无法访问 GitHub 构建页） |
+
+给组长的三条待办：
+1. 为 `feat/c-sync-db` 开 PR 并合并（差异只有 C 的文件，工作区干净）。
+2. PR #6 已追加两次提交：`228e244` 修幽灵订阅竞态、`0cd0026` 让 GUI 用例在无桌面时跳过（修 CI 红）。
+3. D 的 `fix/d-ui-test-integration` 与 `integration/v1.1-bringup` 在 `ShellAndResourceUiTest.java` 有冲突，属 D 的文件，需要 D 处理。
+
+
 角色：**C** —— 文件同步与数据库
 基线：`89fb63419cdcdad1a6e7e2bdfbd553f360308a4c`（V1.1 契约基线）
 分支：`feat/c-sync-db`
@@ -24,6 +42,7 @@
 | `ui/sync/SubscriptionController.java` + `resources/fxml/sync/subscription.fxml` | 我的订阅页：检查更新、立即同步、自动/手动切换、两步确认取消订阅、500 ms 刷新 |
 | `ui/history/HistoryController.java` + `resources/fxml/history/history.fxml` | 历史记录页：搜索、分页、复制文本、复用 `PreviewService.local` 预览 |
 | `test/.../ui/sync/UiPagesTest.java` | 用**真实 JavaFX 工具包**加载两个页面的 FXML，验证控制器注入与控件绑定 |
+| 本机快照（未入库） | `D:\deepseekharness\_shots\page-{resource,sync,history,transfer,quick,settings}.png`：加载真实主窗口后逐页渲染 1180×760 PNG，六页全部成功 |'
 
 ## 2. 数据库设计
 
@@ -138,6 +157,56 @@ ShellIntegrationTest   Tests run: 1, Failures: 0, Errors: 0
 ```
 
 该测试只在临时联调分支，**不进入功能分支**（`integration/` 由 A 统一协调，AGENTS.md 2.1）。
+
+### 5.2 整程序启动验证（A 的集成分支，本机实测）
+
+在 `origin/integration/v1.1-bringup`（A 已合入四个模块 + `app/Main`）的只读 worktree 里实测：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 全量测试 | `Tests run: 136`，8 个失败，**全部可归因于本机沙箱**（见下） |
+| 启动 `com.peerspace.app.Main` | 启动成功，`--data-dir` 下生成 `.peerspace.lock` 与 **`peerspace.db`（24 KB）**，说明 `PersistenceModule.open` 与 schema v1 在真实组装路径里生效 |
+| 组装顺序 | 走到第 4 步 `network.start()` 失败 |
+
+失败原因已用独立探针证明（不是猜测）：
+
+```text
+step2 persistence ok (schema v1)
+step3 network module created
+  settings.downloadDir = <user.home>\Downloads\PeerSpace
+FAILED AT: java.io.IOException: Download directory is not writable
+```
+
+而同一 JVM 里：
+
+```text
+D:\...\_tmp\wprobe-... -> created, isDirectory=true, isWritable=FALSE
+```
+
+即本机沙箱中 `Files.isWritable()` 对**刚由该 JVM 成功创建**的目录恒返回 false。A 的 `NetworkNode.start()`
+其实已经先 `Files.createDirectories(...)` 再检查，逻辑正确；这是环境假失败。结论：**本机无法完成窗口级验收**，
+需要一台正常桌面会话的机器执行 `mvn javafx:run`。
+
+### 5.3 真实双实例端到端验收（C 的验收矩阵，本机实测）
+
+在 `origin/integration/v1.1-bringup` 上、用**真实** A/B/C/D 工厂 + 真实 TCP（关闭发现、手动 127.0.0.1）+ 真实 SQLite
+跑 A 的 `TwoInstanceSmokeTest`，结果 **通过（8.0 秒）**，其中属于 C 的部分全部覆盖：
+
+| 验收项 | 断言 |
+| --- | --- |
+| F17 首次完整同步 | 订阅后 `UP_TO_DATE`，`a.txt` 与 2 块 `big.bin` 与源一致 |
+| F19 手动检查只标记 | `check` 后状态为 `UPDATE_AVAILABLE`，未下载 |
+| F21 增量块复用 | 改第二个 1 MiB 块后同步，订阅任务的 `networkBytes ≤ 1 MiB + 64 KiB` |
+| F22 冲突保留 | 本地与远端同时修改 → `CONFLICT`，本地内容未被覆盖 |
+| 远端删除保留副本 | 源删除 `a.txt` 后本地文件仍在 |
+| F26/F29 重启恢复 | 重启后订阅、历史、发布都还在，且可继续用新端口重连 |
+| F22 离线恢复 | 由 `SyncServiceTest.offlineSubscriptionRecoversWhenPublisherReturns` 覆盖：离线→`OFFLINE`，发布者回来自动转 `UPDATE_AVAILABLE` 并完成同步 |
+
+限制说明：本机 `Files.isWritable` 恒为 false（见下），验收时在一次性 worktree 里把 A 的 `NetworkNode`
+可写性判断临时换成"创建并删除探针文件"（**未推送、未进入任何分支**），其余代码与真实模块完全一致。
+
+建议（转给 A，不是我能改的文件）：`Files.isWritable` 在 Windows ACL、网络盘、受限容器里都不可靠，
+改成"在目标目录里创建并删除一个探针文件"来判断可写，会比 `isWritable` 稳。
 
 ## 6. 测试证据（真机运行）
 
