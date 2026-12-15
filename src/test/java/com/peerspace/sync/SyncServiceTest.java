@@ -138,6 +138,24 @@ class SyncServiceTest {
                 + (last == null ? "" : "，最后一次触发异常: " + last));
     }
 
+    // UP_TO_DATE is visible before the initial sync finishes persisting its history.
+    // Retry only a completed, coalesced trigger. Never enqueue a second live download.
+    private CompletableFuture<Void> startGatedSync(UUID id, CountDownLatch entered) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        CompletableFuture<Void> running = service.sync(id).toCompletableFuture();
+        while (!entered.await(20, TimeUnit.MILLISECONDS)) {
+            if (System.nanoTime() >= deadline) {
+                fail("下载应已开始，当前订阅：" + service.subscriptions());
+            }
+            if (running.isDone()) {
+                running.join();
+                assertEquals(SyncState.UP_TO_DATE, stateOf(id));
+                running = service.sync(id).toCompletableFuture();
+            }
+        }
+        return running;
+    }
+
     private void checkNow(UUID id) {
         service.check(id).toCompletableFuture().join();
     }
@@ -299,8 +317,7 @@ class SyncServiceTest {
         CountDownLatch release = new CountDownLatch(1);
         transfers.gate(entered, release);
         transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
-        CompletableFuture<Void> running = service.sync(id).toCompletableFuture();
-        assertTrue(entered.await(10, TimeUnit.SECONDS), "下载应已开始");
+        CompletableFuture<Void> running = startGatedSync(id, entered);
 
         service.unsubscribe(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
         release.countDown();
@@ -310,6 +327,144 @@ class SyncServiceTest {
         assertTrue(store.get("sync.subscriptions", id.toString()).isEmpty(), "后台线程不得把已删除的订阅写回");
         assertTrue(store.get("sync.baselines", id.toString()).isEmpty());
         assertTrue(service.subscriptions().isEmpty());
+    }
+
+    /** 取消失败且任务仍在运行时，必须保留订阅和任务关系，而不是静默清理。 */
+    @Test
+    void unsubscribeKeepsRelationshipWhenCancellationFails() throws Exception {
+        boot();
+        transfers.setRemote("rev-1", Map.of("big.bin", twoBlocks((byte) 1, (byte) 2)));
+        Path root = temp.resolve("订阅目录");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        transfers.gate(entered, release);
+        transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
+        CompletableFuture<Void> running = startGatedSync(id, entered);
+
+        transfers.failControl = true;
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> service.unsubscribe(id).toCompletableFuture().get(10, TimeUnit.SECONDS));
+        assertTrue(service.subscriptions().stream().anyMatch(v -> v.id().equals(id)),
+                "取消失败时不得丢失订阅关系");
+        assertTrue(store.get("sync.subscriptions", id.toString()).isPresent(), "取消失败时保留持久关系");
+        assertTrue(store.get("sync.baselines", id.toString()).isPresent(), "取消失败时保留基线");
+
+        transfers.failControl = false;
+        release.countDown();
+        running.get(15, TimeUnit.SECONDS);
+        service.unsubscribe(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertTrue(service.subscriptions().isEmpty());
+        assertTrue(store.get("sync.subscriptions", id.toString()).isEmpty());
+        assertTrue(Files.isRegularFile(root.resolve("big.bin")), "取消订阅必须保留已落盘文件");
+    }
+
+    /**
+     * 取消订阅必须压过"后台线程的迟到写回"：把 subscriptions 命名空间的 put 人为延迟，
+     * 就会在"同步刚启动"和"用户点取消"之间制造一个写回窗口。若不处理，取消成功后
+     * 记录会被写回，重启时出现幽灵订阅。
+     */
+    @Test
+    void unsubscribeWinsAgainstLateBackgroundPersist() throws Exception {
+        StateStore real = PersistenceModule.open(temp.resolve("slow").resolve("peerspace.db"));
+        StateStore slow = new SlowPutStore(real);
+        devices = new FakeDevices();
+        transfers = new FakeTransfers();
+        shares = new FakeShares();
+        service = SyncModule.create(devices, transfers, shares, new GsonCodec(), slow);
+
+        transfers.setRemote("rev-1", Map.of("big.bin", twoBlocks((byte) 1, (byte) 2)));
+        Path root = temp.resolve("慢订阅");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+
+        transfers.setRemote("rev-2", Map.of("big.bin", twoBlocks((byte) 1, (byte) 3)));
+        service.sync(id);                       // 不等它结束
+        Thread.sleep(120L);                     // 让收尾进入"延迟写回"
+        service.unsubscribe(id).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        Thread.sleep(600L);                     // 等延迟的写回落地
+
+        assertTrue(real.get("sync.subscriptions", id.toString()).isEmpty(),
+                "取消订阅成功后，记录不得被后台线程写回（幽灵订阅）");
+        assertTrue(real.get("sync.baselines", id.toString()).isEmpty(), "基线与订阅一起清除");
+        assertTrue(service.subscriptions().isEmpty(), "内存快照也必须为空");
+        real.close();
+    }
+
+    /** 只把 sync.subscriptions 的写入延迟 300ms，用来放大"删除 vs 写回"的竞态窗口。 */
+    private static final class SlowPutStore implements StateStore {
+        private final StateStore delegate;
+
+        SlowPutStore(StateStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public java.util.Optional<String> get(String namespace, String key) {
+            return delegate.get(namespace, key);
+        }
+
+        @Override
+        public java.util.List<com.peerspace.contract.Contracts.StoredEntry> list(String namespace) {
+            return delegate.list(namespace);
+        }
+
+        @Override
+        public void put(String namespace, String key, String json) {
+            if ("sync.subscriptions".equals(namespace)) {
+                try {
+                    Thread.sleep(300L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            delegate.put(namespace, key, json);
+        }
+
+        @Override
+        public void remove(String namespace, String key) {
+            delegate.remove(namespace, key);
+        }
+
+        @Override
+        public void upsertHistory(HistoryItem item) {
+            delegate.upsertHistory(item);
+        }
+
+        @Override
+        public List<HistoryItem> searchHistory(String query, int limit, int offset) {
+            return delegate.searchHistory(query, limit, offset);
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
+        }
+    }
+
+    @Test
+    void offlineSubscriptionRecoversWhenPublisherReturns() throws Exception {
+        boot();
+        transfers.setRemote("rev-1", Map.of("a.txt", "v1".getBytes(UTF_8)));
+        Path root = temp.resolve("订阅目录");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+
+        // 发布者离线：只标 OFFLINE，不重试风暴
+        devices.peer = null;
+        triggerUntil(id, SyncState.OFFLINE, this::checkNow);
+
+        // 离线期间远端发生变化
+        transfers.setRemote("rev-2", Map.of("a.txt", "v2".getBytes(UTF_8)));
+
+        // 发布者恢复：重新发现同一 UUID 后应能继续检查与同步（F22）
+        devices.peer = PEER;
+        triggerUntil(id, SyncState.UPDATE_AVAILABLE, this::checkNow);
+        triggerUntil(id, SyncState.UP_TO_DATE, this::syncNow);
+
+        assertEquals("v2", Files.readString(root.resolve("a.txt")), "恢复后必须同步到最新内容");
     }
 
     @Test
@@ -448,6 +603,7 @@ class SyncServiceTest {
         private volatile CountDownLatch gateEntered;
         private volatile CountDownLatch gateRelease;
         private volatile Manifest manifest = new Manifest(RESOURCE_ID, "资料", true, "rev-0", List.of());
+        private volatile boolean failControl;
         private volatile Map<String, byte[]> content = Map.of();
 
         void gate(CountDownLatch entered, CountDownLatch release) {
@@ -520,12 +676,19 @@ class SyncServiceTest {
         @Override
         public CompletionStage<Void> control(UUID id, Control control) {
             controls.add(control);
+            if (failControl) return CompletableFuture.failedFuture(new IllegalStateException("任务取消失败"));
+            if (control == Control.CANCEL && gateRelease != null) {
+                gateRelease.countDown();
+            }
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
         public List<TransferView> transfers() {
-            return List.of();
+            if (!failControl || specs.isEmpty()) return List.of();
+            DownloadSpec last = specs.getLast();
+            return List.of(new TransferView(last.id(), TransferKind.SUBSCRIPTION, Direction.RECEIVE, PEER_ID,
+                    "资料", TransferState.RUNNING, 0L, 0L, 0L, 0L, ""));
         }
 
         @Override

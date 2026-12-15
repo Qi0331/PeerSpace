@@ -6,7 +6,7 @@
 <?import javafx.scene.control.TableView?>
 <?import javafx.scene.layout.BorderPane?>
 <?import javafx.scene.layout.HBox?>
-<?import javafx.scene.layout.StackPane?>
+
 <?import javafx.scene.layout.VBox?>
 <BorderPane xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.peerspace.ui.sync.SubscriptionController">
@@ -25,19 +25,15 @@
         </VBox>
     </top>
     <center>
-        <StackPane>
-            <TableView fx:id="subscriptionTable">
-                <columns>
-                    <TableColumn fx:id="nameColumn" text="订阅名称" prefWidth="160" />
-                    <TableColumn fx:id="peerColumn" text="发布设备" prefWidth="140" />
-                    <TableColumn fx:id="rootColumn" text="本地目录" prefWidth="250" />
-                    <TableColumn fx:id="modeColumn" text="模式" prefWidth="70" />
-                    <TableColumn fx:id="stateColumn" text="状态" prefWidth="250" />
-                    <TableColumn fx:id="lastSyncColumn" text="上次同步" prefWidth="110" />
-                </columns>
-            </TableView>
-            <Label fx:id="emptyLabel" text="还没有订阅。到「共享资源」页选择其他设备发布的文件夹进行订阅。"
-                   wrapText="true" styleClass="empty-state" />
-        </StackPane>
+        <TableView fx:id="subscriptionTable">
+            <columns>
+                <TableColumn fx:id="nameColumn" text="订阅名称" prefWidth="160" />
+                <TableColumn fx:id="peerColumn" text="发布设备" prefWidth="140" />
+                <TableColumn fx:id="rootColumn" text="本地目录" prefWidth="250" />
+                <TableColumn fx:id="modeColumn" text="模式" prefWidth="70" />
+                <TableColumn fx:id="stateColumn" text="状态" prefWidth="250" />
+                <TableColumn fx:id="lastSyncColumn" text="上次同步" prefWidth="110" />
+            </columns>
+        </TableView>
     </center>
 </BorderPane>

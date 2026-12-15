@@ -19,6 +19,7 @@ import static com.peerspace.contract.Contracts.TransferKind;
 import static com.peerspace.contract.Contracts.TransferState;
 import static com.peerspace.contract.Contracts.TransferView;
 
+import com.peerspace.contract.ContractRules;
 import com.peerspace.contract.Contracts.Codec;
 import com.peerspace.contract.Contracts.DeviceService;
 import com.peerspace.contract.Contracts.ShareService;
@@ -76,6 +77,8 @@ final class SyncServiceImpl implements SyncService {
     private static final long DEFAULT_POLL_SECONDS = 7L;
     /** 单个远端 RPC（清单/下载等待）的上限，避免线程被永久占用。 */
     private static final long OPERATION_TIMEOUT_SECONDS = 300L;
+    /** 取消订阅时等待在飞任务退出临界区的上限；超时后仍会删除（detached 已阻止新写入）。 */
+    private static final long QUIESCE_TIMEOUT_MILLIS = 5_000L;
     private static final int WORKER_THREADS = 2;
 
     private final DeviceService devices;
@@ -202,24 +205,60 @@ final class SyncServiceImpl implements SyncService {
     public CompletionStage<Void> unsubscribe(UUID id) {
         requireNonNull(id, "id");
         return supply(() -> {
-            Subscription subscription = subscriptions.remove(id);
+            Subscription subscription = subscriptions.get(id);
             if (subscription == null) {
                 return null;
             }
-            running.remove(id);
+            // 先摘除：此后该订阅的新写入（persist/writeHistory/基线）一律跳过，
+            // 否则"取消成功 + 同步刚启动"时，后台线程会把记录写回，重启后出现幽灵订阅。
+            subscription.detached = true;
             UUID active = subscription.activeTaskId;
             if (active != null) {
                 try {
                     await(transfers.control(active, Control.CANCEL));
-                } catch (RuntimeException e) {
-                    // 任务可能已经终态或对端已离线：取消订阅本身必须继续完成，
-                    // 本地已落盘文件与下方清理不受影响（AGENTS.md 5.4.6）。
+                } catch (RuntimeException failure) {
+                    // 任务已经终态或对端已离线时可以继续清理；但取消失败且任务仍在运行时，
+                    // 必须先保留订阅与任务关系，否则会丢失对活动任务的管理入口（AGENTS.md 5.4.6）。
+                    if (taskStillRunning(active)) {
+                        subscription.detached = false;
+                        throw failure;
+                    }
                 }
             }
-            store.remove(BASELINES, id.toString());
+            // 等在飞的工作退出临界区，再做删除：否则一个已经开始的事务写回会落在删除之后。
+            awaitQuiescent(id);
+            // 先删除持久关系，再移除内存记录：存储失败时保留订阅供用户重试。
             store.remove(SUBSCRIPTIONS, id.toString());
+            store.remove(BASELINES, id.toString());
+            subscriptions.remove(id, subscription);
+            running.remove(id);
             return null;
         });
+    }
+
+    /**
+     * 快照里查不到该任务并不代表它已终态（`TransferService.transfers()` 不必加载全部历史），
+     * 因此按保守默认视为"仍在运行"，宁可保留订阅也不丢掉管理入口。
+     */
+    private boolean taskStillRunning(UUID taskId) {
+        return transfers.transfers().stream()
+                .filter(view -> taskId.equals(view.id()))
+                .findFirst()
+                .map(view -> !ContractRules.terminal(view.state()))
+                .orElse(true);
+    }
+
+    /** 有界等待该订阅的后台任务离开临界区；超时则继续，但 detached 已保证不会再发起新的写入。 */
+    private void awaitQuiescent(UUID id) {
+        long deadline = System.currentTimeMillis() + QUIESCE_TIMEOUT_MILLIS;
+        while (running.contains(id) && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(20L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     @Override
@@ -343,6 +382,9 @@ final class SyncServiceImpl implements SyncService {
      */
     private Map<String, SyncBaseline> updateBaselines(Subscription subscription, Manifest manifest) {
         Map<String, SyncBaseline> baselines = new LinkedHashMap<>(loadBaselines(subscription.id));
+        if (!isActive(subscription)) {
+            return baselines; // 已取消：不再刷新基线，避免把关系写回
+        }
         Path root = Path.of(subscription.localRoot);
         for (var entry : manifest.entries()) {
             if (entry.kind() != EntryKind.FILE) {
@@ -385,11 +427,17 @@ final class SyncServiceImpl implements SyncService {
     // ------------------------------------------------------------------ 持久化与状态
 
     private void persist(Subscription subscription) {
+        if (!isActive(subscription)) {
+            return; // 取消订阅已开始：不再写回，否则重启后出现幽灵订阅
+        }
         store.put(SUBSCRIPTIONS, subscription.id.toString(), codec.encode(subscription.toRecord()));
     }
 
     private void writeHistory(Subscription subscription, String peerName, SyncState state, long totalBytes,
             long networkBytes) {
+        if (!isActive(subscription)) {
+            return; // 订阅已取消，这一轮结果不再记入历史
+        }
         store.upsertHistory(new HistoryItem(UUID.randomUUID(), HistoryKind.SYNC, Direction.RECEIVE,
                 subscription.peerId, peerName == null || peerName.isBlank() ? "未知设备" : peerName,
                 subscription.name, state.name(), System.currentTimeMillis(), totalBytes, networkBytes, null,
@@ -512,7 +560,7 @@ final class SyncServiceImpl implements SyncService {
 
     /** 订阅是否仍属于本服务；取消订阅后为 false，用来避免后台线程把已删除的记录写回去。 */
     private boolean isActive(Subscription subscription) {
-        return subscriptions.get(subscription.id) == subscription;
+        return !subscription.detached && subscriptions.get(subscription.id) == subscription;
     }
 
     private Subscription requireSubscription(UUID id) {
@@ -579,6 +627,8 @@ final class SyncServiceImpl implements SyncService {
         volatile UUID activeTaskId;
         volatile String remoteRevision = "";
         volatile String message = "";
+        /** 取消订阅已开始：禁止一切新的持久写入，避免把记录写回。 */
+        volatile boolean detached;
 
         Subscription(UUID id, UUID peerId, UUID resourceId, String token, String localRoot, String name,
                 boolean autoUpdate) {
