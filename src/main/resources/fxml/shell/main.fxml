@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+<?import javafx.geometry.Insets?>
+<BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.peerspace.ui.shell.MainController" styleClass="app-root">
+  <left>
+    <VBox spacing="10" prefWidth="196" styleClass="sidebar">
+      <padding><Insets top="28" right="16" bottom="22" left="16"/></padding>
+      <Label text="PeerSpace" styleClass="brand"/>
+      <Label text="让文件，在身边流动" styleClass="sidebar-caption"/>
+      <Region prefHeight="26"/>
+      <Button fx:id="quick" text="快速互传" maxWidth="Infinity" styleClass="nav-button"/>
+      <Button fx:id="resource" text="共享资源" maxWidth="Infinity" styleClass="nav-button"/>
+      <Button fx:id="sync" text="我的订阅" maxWidth="Infinity" styleClass="nav-button"/>
+      <Button fx:id="transfer" text="传输中心" maxWidth="Infinity" styleClass="nav-button"/>
+      <Button fx:id="history" text="历史记录" maxWidth="Infinity" styleClass="nav-button"/>
+      <Button fx:id="settings" text="设置" maxWidth="Infinity" styleClass="nav-button"/>
+      <Region VBox.vgrow="ALWAYS"/>
+      <Label text="局域网直连 · 无需账号" styleClass="sidebar-caption" wrapText="true"/>
+    </VBox>
+  </left>
+  <center>
+    <VBox spacing="18">
+      <padding><Insets top="24" right="24" bottom="24" left="24"/></padding>
+      <Label fx:id="pageTitle" styleClass="page-title"/>
+      <StackPane fx:id="content" VBox.vgrow="ALWAYS"/>
+    </VBox>
+  </center>
+</BorderPane>
