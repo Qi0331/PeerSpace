@@ -137,19 +137,21 @@ final class TransferEngine implements TransferService {
     }
 
     @Override public CompletionStage<Manifest> manifest(Peer peer, SourceRef source) {
-        return async(() -> {
-            requireStarted();
-            if (peer == null || source == null) throw new IllegalArgumentException("peer/source");
-            RpcReply reply = rpc.call(peer, Op.GET_MANIFEST, codec.encode(new ManifestRequest(source)));
-            if (reply.payload() == null || reply.payload().length != 0)
-                throw new IOException("Unexpected manifest payload");
-            Manifest result = codec.decode(reply.bodyJson(), Manifest.class);
-            TransferFiles.validate(result);
-            if (!result.sourceId().equals(source.id())) throw new IOException("Wrong manifest source");
-            if (codec.encode(result).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_JSON_BYTES)
-                throw new IOException("Manifest JSON exceeds limit");
-            return result;
-        });
+        return async(() -> fetchManifest(peer, source));
+    }
+
+    private Manifest fetchManifest(Peer peer, SourceRef source) throws IOException {
+        requireStarted();
+        if (peer == null || source == null) throw new IllegalArgumentException("peer/source");
+        RpcReply reply = rpc.call(peer, Op.GET_MANIFEST, codec.encode(new ManifestRequest(source)));
+        if (reply.payload() == null || reply.payload().length != 0)
+            throw new IntegrityFailure("Unexpected manifest payload");
+        Manifest result = codec.decode(reply.bodyJson(), Manifest.class);
+        TransferFiles.validate(result);
+        if (!result.sourceId().equals(source.id())) throw new IntegrityFailure("Wrong manifest source");
+        if (codec.encode(result).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_JSON_BYTES)
+            throw new IntegrityFailure("Manifest JSON exceeds limit");
+        return result;
     }
 
     @Override public CompletionStage<UUID> download(DownloadSpec spec) {
@@ -773,6 +775,7 @@ final class TransferEngine implements TransferService {
         final Map<String, String> tempPaths = new ConcurrentHashMap<>();
         final Set<String> committed = ConcurrentHashMap.newKeySet();
         final AtomicBoolean workerActive = new AtomicBoolean();
+        boolean refreshOnResume;
         volatile long speedSampleAt;
         volatile long speedSampleBytes;
 
@@ -831,14 +834,31 @@ final class TransferEngine implements TransferService {
         void run() {
             if (!workerActive.compareAndSet(false, true)) return;
             try {
+                boolean resuming;
                 synchronized (this) {
                     if (state != TransferState.QUEUED) return;
+                    resuming = refreshOnResume;
+                    refreshOnResume = false;
                     state = TransferState.RUNNING;
                     message = "";
                     speedSampleAt = System.nanoTime();
                     speedSampleBytes = networkBytes;
                     bytesPerSecond = 0;
                     persist(this);
+                }
+                if (resuming) {
+                    // The sender's block cache is lost on restart. Rebuild it for this revision.
+                    Manifest current;
+                    try {
+                        current = fetchManifest(currentPeer(peer), spec.source());
+                    } catch (RpcFailure | IntegrityFailure ex) {
+                        throw ex;
+                    } catch (IOException ex) {
+                        throw new NetworkFailure("Cannot refresh manifest: " + ex.getMessage(), ex);
+                    }
+                    if (!manifest.revision().equals(current.revision()))
+                        throw new IntegrityFailure("Source changed since transfer started");
+                    if (state != TransferState.RUNNING) return;
                 }
                 prepareRoot(spec.destinationRoot());
                 if (spec.createDirectories()) createManifestDirectories(this);
@@ -1093,6 +1113,7 @@ final class TransferEngine implements TransferService {
                 case RESUME -> {
                     if (task.state != TransferState.PAUSED && task.state != TransferState.INTERRUPTED)
                         throw new IllegalStateException("Task cannot be resumed");
+                    task.refreshOnResume = true;
                     queue(task);
                 }
                 case CANCEL -> {

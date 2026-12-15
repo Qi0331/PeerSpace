@@ -150,6 +150,33 @@ class TransferModuleTest {
         }
     }
 
+    @Test void senderRestartRefreshesManifestAndKeepsVerifiedBlocks() throws Exception {
+        try (Pair pair = new Pair(temp)) {
+            byte[] bytes = new byte[BLOCK_BYTES + 19];
+            new java.util.Random(73).nextBytes(bytes);
+            Path file = Files.write(temp.resolve("restart.bin"), bytes);
+            pair.right.rpc.failBlockIndex = 1;
+            UUID id = pair.left.transfer.send(pair.right.peer, file).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            awaitState(pair.right.transfer, id, TransferState.INTERRUPTED);
+            pair.left.transfer.close();
+            Endpoint sender = new Endpoint(temp.resolve("left"), pair.left.peer.id(), pair.left.store);
+            try {
+                sender.rpc.remote = pair.right;
+                sender.devices.other = pair.right.peer;
+                pair.right.rpc.remote = sender;
+                sender.transfer.start();
+                pair.right.rpc.failBlockIndex = 0; // Re-requesting the verified block must fail.
+                pair.right.transfer.control(id, Control.RESUME).toCompletableFuture().get(10, TimeUnit.SECONDS);
+                TransferView result = pair.right.transfer.await(id).toCompletableFuture().get(10, TimeUnit.SECONDS);
+                assertEquals(TransferState.COMPLETED, result.state(), result.message());
+                assertEquals(bytes.length, result.networkBytes());
+                assertArrayEquals(bytes, Files.readAllBytes(pair.right.download.resolve("restart.bin")));
+            } finally {
+                sender.transfer.close();
+            }
+        }
+    }
+
     @Test void restartRetainsVerifiedBlockAndResumesSameTask() throws Exception {
         Pair pair = new Pair(temp);
         Endpoint replacement = null;
