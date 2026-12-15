@@ -44,7 +44,7 @@ class MainAssemblyTest {
         Path data = temp.resolve("data");
         int tcp = port();
         Stage stage = onFx(Stage::new);
-        Main main = new Main();
+        Main main = new Main(com.peerspace.ui.shell.MainView::show);
         onFx(() -> { main.start(stage, new String[]{"--data-dir=" + data, "--tcp-port=" + tcp, "--no-discovery"}); return null; });
 
         awaitMainWindow(stage);
@@ -91,7 +91,7 @@ class MainAssemblyTest {
         Path data = temp.resolve("restart-data");
         int first = port();
         Stage stage = onFx(Stage::new);
-        Main main = new Main();
+        Main main = new Main(com.peerspace.ui.shell.MainView::show);
         onFx(() -> { main.start(stage, new String[]{"--data-dir=" + data, "--tcp-port=" + first, "--no-discovery"}); return null; });
         awaitMainWindow(stage);
         onFx(() -> { stage.close(); return null; });
@@ -99,7 +99,7 @@ class MainAssemblyTest {
 
         int second = port();
         Stage stage2 = onFx(Stage::new);
-        Main restarted = new Main();
+        Main restarted = new Main(com.peerspace.ui.shell.MainView::show);
         onFx(() -> { restarted.start(stage2, new String[]{"--data-dir=" + data, "--tcp-port=" + second, "--no-discovery"}); return null; });
         awaitMainWindow(stage2);
         onFx(() -> {
@@ -109,5 +109,63 @@ class MainAssemblyTest {
         });
         restarted.stop();
         assertTrue(Files.size(data.resolve("peerspace.db")) > 0);
+    }
+
+    @Test void htmlDesktopNavigatesAndUsesRealServices() throws Exception {
+        Path data = temp.resolve("html");
+        int tcp = port();
+        Stage stage = onFx(Stage::new);
+        Main app = new Main();
+        try {
+            onFx(() -> {
+                app.start(stage, new String[]{"--data-dir=" + data, "--tcp-port=" + tcp, "--no-discovery"});
+                return null;
+            });
+            awaitMainWindow(stage);
+            var web = onFx(() -> (javafx.scene.web.WebView) stage.getScene().getRoot());
+            var engine = web.getEngine();
+            awaitScript(engine, "!!snapshot && !!snapshot.settings.deviceName");
+            onFx(() -> {
+                assertEquals(1000, stage.getMinWidth());
+                assertEquals(650, stage.getMinHeight());
+                stage.setWidth(1000);
+                stage.setHeight(650);
+                return null;
+            });
+            awaitScript(engine, "innerWidth <= 1000 && innerHeight <= 650");
+            onFx(() -> {
+                for (var id : java.util.List.of("quick", "transfer", "resource", "sync", "history", "settings")) {
+                    engine.executeScript("$('nav-" + id + "').click()");
+                    assertEquals(true, engine.executeScript("$('" + id + "').offsetHeight > 0 && $('title').textContent === pages['" + id + "']"));
+                    assertEquals(true, engine.executeScript("document.body.scrollWidth <= innerWidth"));
+                }
+                engine.executeScript("$('name').value='集成测试'; document.querySelector('[data-act=save]').click()");
+                return null;
+            });
+            awaitScript(engine, "snapshot.settings.deviceName === '集成测试' && $('number').textContent === '1'");
+            onFx(() -> {
+                engine.executeScript("$('nav-quick').click(); $('textMode').click()");
+                assertEquals(false, engine.executeScript("$('message').hidden"));
+                engine.executeScript("$('fileMode').click(); $('toast').hidden=true");
+                return null;
+            });
+            awaitScript(engine, "!$('fileArea').hidden && $('send').disabled");
+        } finally {
+            onFx(() -> { stage.close(); return null; });
+            app.stop();
+        }
+        assertTrue(Files.isRegularFile(data.resolve("peerspace.db")));
+        try (var socket = new ServerSocket(tcp); var lock = DataDirectory.open(data)) {
+            assertNotNull(lock.path());
+        }
+    }
+
+    private static void awaitScript(javafx.scene.web.WebEngine engine, String condition) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < deadline) {
+            if (onFx(() -> Boolean.TRUE.equals(engine.executeScript(condition)))) return;
+            Thread.sleep(50);
+        }
+        fail(condition + " " + onFx(() -> engine.executeScript("document.body.innerText")));
     }
 }

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-peerspace'; base-uri 'none'; form-action 'none'">
+<style>/*CSS*/</style>
+</head>
+<body>
+<header><div class="bar">
+<strong class="brand"><i class="mark"></i>PeerSpace</strong>
+<nav id="nav"></nav>
+<button class="self" id="self" data-act="settingsPage">本机</button>
+</div></header>
+<main>
+<div class="line heading"><h1 id="title">快速互传</h1><div id="tools"></div></div>
+<section id="quick" class="columns">
+<article class="near">
+<div class="line"><h2>附近设备</h2><button data-act="connectDialog" class="link">手动连接</button></div>
+<div id="peers"></div>
+</article>
+<article class="compose">
+<div class="switch"><button id="fileMode" class="active" data-act="filesMode">文件</button><button id="textMode" data-act="textMode">文本</button></div>
+<div id="fileArea">
+<div id="sources"></div>
+<div class="pick"><button data-act="files">选择文件</button><button data-act="folder">选择文件夹</button></div>
+</div>
+<textarea id="message" placeholder="输入或粘贴文本、链接、代码…" hidden></textarea>
+<div class="line foot"><span id="summary"></span><button id="send" class="primary" data-act="send">发送文件</button></div>
+</article>
+</section>
+<section id="transfer" hidden><article id="tasks"></article></section>
+<section id="resource" hidden>
+<article>
+<div class="line"><div class="switch"><button id="browseTab" class="active" data-act="browseTab">附近的共享</button><button id="mineTab" data-act="mineTab">我的发布</button></div>
+<button data-act="local">本地预览</button></div>
+<div id="nearby"><div class="controls"><select id="owners"></select><button data-act="browse" class="primary">浏览共享</button></div><div id="remoteList"></div></div>
+<div id="mine" hidden><div class="controls"><button data-act="publish" class="primary">发布文件</button><button data-act="publishFolder">发布文件夹</button></div><div id="publications"></div></div>
+</article></section>
+<section id="sync" hidden><article id="subscriptions"></article></section>
+<section id="history" hidden><article>
+<div class="line"><div class="controls"><input id="query" type="search" placeholder="搜索文件名、设备或文本"><button class="primary" data-act="search">搜索</button></div>
+<div class="controls"><button id="prev" data-act="prev">上一页</button><span id="number"></span><button id="next" data-act="next">下一页</button></div></div>
+<div id="records"></div></article></section>
+<section id="settings" hidden><article>
+<label>设备名称<input id="name" required></label>
+<label>默认下载目录<span class="controls"><input id="path"><button data-act="directory">选取…</button></span></label>
+<label>同时下载任务数<select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>新订阅默认自动同步<input type="checkbox" id="auto"></label>
+<div class="controls end"><button class="primary" data-act="save">保存设置</button></div>
+</article></section>
+</main>
+<div id="shade" hidden><article role="dialog" aria-modal="true"><div class="line"><h2 id="dialogTitle"></h2><button data-act="close" aria-label="关闭">×</button></div><div id="dialog"></div></article></div>
+<div id="toast" role="status" hidden></div>
+<script nonce="peerspace">/*JS*/</script>
+</body></html>

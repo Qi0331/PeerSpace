@@ -17,7 +17,7 @@ import com.peerspace.resource.ShareModule;
 import com.peerspace.sync.SyncModule;
 import com.peerspace.transfer.TransferModule;
 import com.peerspace.ui.shell.ApprovalModule;
-import com.peerspace.ui.shell.MainView;
+import com.peerspace.ui.shell.HtmlDesktop;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javafx.application.Application;
@@ -39,6 +39,15 @@ public final class Main extends Application {
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final ResourceScope scope = new ResourceScope();
     private volatile boolean windowReady;
+    private final java.util.function.BiConsumer<Stage, AppContext> display;
+
+    public Main() {
+        this(HtmlDesktop::show);
+    }
+
+    Main(java.util.function.BiConsumer<Stage, AppContext> display) {
+        this.display = display;
+    }
 
     public static void main(String[] args) {
         launch(args);
@@ -112,7 +121,7 @@ public final class Main extends Application {
             Platform.runLater(() -> {
                 if (stopped.get()) return;
                 try {
-                    MainView.show(stage, context);
+                    display.accept(stage, context);
                     windowReady = true;
                 } catch (RuntimeException error) {
                     showFailure(stage, "主窗口加载失败", error);
