@@ -8,7 +8,7 @@
 <?import javafx.scene.layout.HBox?>
 
 <?import javafx.scene.layout.VBox?>
-<BorderPane xmlns:fx="http://javafx.com/fxml/1"
+<BorderPane styleClass="page" xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.peerspace.ui.sync.SubscriptionController">
     <top>
         <VBox spacing="12">
@@ -26,6 +26,7 @@
     </top>
     <center>
         <TableView fx:id="subscriptionTable">
+            <columnResizePolicy><TableView fx:constant="CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS"/></columnResizePolicy>
             <columns>
                 <TableColumn fx:id="nameColumn" text="订阅名称" prefWidth="160" />
                 <TableColumn fx:id="peerColumn" text="发布设备" prefWidth="140" />
