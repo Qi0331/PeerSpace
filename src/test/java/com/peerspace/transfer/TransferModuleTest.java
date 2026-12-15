@@ -150,6 +150,68 @@ class TransferModuleTest {
         }
     }
 
+    @Test void restartBetweenBlocksRetriesOnlyCurrentBlock() throws Exception {
+        try (Pair pair = new Pair(temp)) {
+            byte[] bytes = new byte[BLOCK_BYTES + 19];
+            new java.util.Random(71).nextBytes(bytes);
+            Path file = Files.write(temp.resolve("between.bin"), bytes);
+            FakeRpc rpc = pair.right.rpc;
+            CountDownLatch firstRead = new CountDownLatch(1);
+            rpc.blockRelease = new CountDownLatch(1);
+            rpc.blockEntered = firstRead;
+            UUID id = pair.left.transfer.send(pair.right.peer, file).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertTrue(firstRead.await(10, TimeUnit.SECONDS));
+            // Block zero has been served. Replace the sender before the next request.
+            pair.left.transfer.close();
+            Endpoint sender = new Endpoint(temp.resolve("left"), pair.left.peer.id(), pair.left.store);
+            try {
+                sender.rpc.remote = pair.right;
+                sender.devices.other = pair.right.peer;
+                sender.transfer.start();
+                rpc.remote = sender;
+                rpc.blockRelease.countDown();
+                TransferView result = pair.right.transfer.await(id).toCompletableFuture().get(10, TimeUnit.SECONDS);
+                assertEquals(TransferState.COMPLETED, result.state(), result.message());
+                assertEquals(List.of(0, 1, 1), rpc.requested);
+                assertEquals(2, rpc.manifests.get());
+                assertEquals(bytes.length, result.networkBytes());
+                assertArrayEquals(bytes, Files.readAllBytes(pair.right.download.resolve("between.bin")));
+            } finally {
+                rpc.blockRelease.countDown();
+                sender.transfer.close();
+            }
+        }
+    }
+
+    @Test void changedRevisionStopsBeforeRetry() throws Exception {
+        verifyStaleFailure(true);
+    }
+
+    @Test void secondStaleResponseStopsWithoutAnotherRefresh() throws Exception {
+        verifyStaleFailure(false);
+    }
+
+    private void verifyStaleFailure(boolean change) throws Exception {
+        try (Pair pair = new Pair(temp)) {
+            Path source = Files.writeString(temp.resolve("shared.txt"), "original");
+            SourceRef ref = new SourceRef(SourceKind.SHARE, UUID.randomUUID(), "test-only-token");
+            pair.left.registry.register(SourceKind.SHARE, (peer, request) ->
+                ref.equals(request) ? Optional.of(new SourcePath(source, null)) : Optional.empty());
+            TransferService service = pair.right.transfer;
+            Manifest m = service.manifest(pair.left.peer, ref).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            if (change) Files.writeString(source, "changed contents");
+            else pair.right.rpc.alwaysStale = true;
+            DownloadSpec spec = new DownloadSpec(UUID.randomUUID(), pair.left.peer, ref, m, pair.right.download,
+                List.of(new FilePlan("shared.txt", "shared.txt", null, List.of())), false, TransferKind.RESOURCE);
+            UUID id = service.download(spec).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            TransferView result = service.await(id).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertEquals(TransferState.FAILED, result.state());
+            assertEquals(2, pair.right.rpc.manifests.get());
+            assertEquals(change ? List.of(0) : List.of(0, 0), pair.right.rpc.requested);
+            assertFalse(Files.exists(pair.right.download.resolve("shared.txt")));
+        }
+    }
+
     @Test void senderRestartRefreshesManifestAndKeepsVerifiedBlocks() throws Exception {
         try (Pair pair = new Pair(temp)) {
             byte[] bytes = new byte[BLOCK_BYTES + 19];
@@ -378,14 +440,20 @@ class TransferModuleTest {
         volatile CountDownLatch blockEntered;
         volatile CountDownLatch blockRelease;
         volatile int failBlockIndex = -1;
+        volatile boolean alwaysStale;
+        final AtomicInteger manifests = new AtomicInteger();
+        final List<Integer> requested = java.util.Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch allBlockRelease;
         final AtomicInteger activeBlocks = new AtomicInteger();
         final AtomicInteger maxActiveBlocks = new AtomicInteger();
         FakeRpc(Endpoint owner) { this.owner = owner; }
         @Override public RpcReply call(Peer peer, Op op, String bodyJson) throws IOException {
             if (remote == null || !remote.peer.id().equals(peer.id())) throw new IOException("offline");
+            if (op == Op.GET_MANIFEST) manifests.incrementAndGet();
             if (op == Op.GET_BLOCK) {
                 BlockRequest request = owner.codec.decode(bodyJson, BlockRequest.class);
+                requested.add(request.index());
+                if (alwaysStale) throw new RpcFailure(ErrorCode.STALE_SOURCE, "cache evicted");
                 if (request.index() == failBlockIndex) throw new IOException("simulated disconnect");
             }
             RpcHandler handler = remote.router.handlers.get(op);

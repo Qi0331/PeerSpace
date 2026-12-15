@@ -831,6 +831,29 @@ final class TransferEngine implements TransferService {
                 speedSampleBytes = networkBytes;
             }
         }
+        private RpcReply requestBlock(String request) throws IOException {
+            try {
+                return rpc.call(currentPeer(peer), Op.GET_BLOCK, request);
+            } catch (RpcFailure ex) {
+                throw ex;
+            } catch (IOException ex) {
+                throw new NetworkFailure("Peer unavailable", ex);
+            }
+        }
+
+        private void refreshManifest() throws IOException {
+            Manifest current;
+            try {
+                current = fetchManifest(currentPeer(peer), spec.source());
+            } catch (RpcFailure | IntegrityFailure ex) {
+                throw ex;
+            } catch (IOException ex) {
+                throw new NetworkFailure("Cannot refresh manifest: " + ex.getMessage(), ex);
+            }
+            if (!manifest.revision().equals(current.revision()))
+                throw new IntegrityFailure("Source changed since transfer started");
+        }
+
         void run() {
             if (!workerActive.compareAndSet(false, true)) return;
             try {
@@ -847,17 +870,7 @@ final class TransferEngine implements TransferService {
                     persist(this);
                 }
                 if (resuming) {
-                    // The sender's block cache is lost on restart. Rebuild it for this revision.
-                    Manifest current;
-                    try {
-                        current = fetchManifest(currentPeer(peer), spec.source());
-                    } catch (RpcFailure | IntegrityFailure ex) {
-                        throw ex;
-                    } catch (IOException ex) {
-                        throw new NetworkFailure("Cannot refresh manifest: " + ex.getMessage(), ex);
-                    }
-                    if (!manifest.revision().equals(current.revision()))
-                        throw new IntegrityFailure("Source changed since transfer started");
+                    refreshManifest();
                     if (state != TransferState.RUNNING) return;
                 }
                 prepareRoot(spec.destinationRoot());
@@ -978,12 +991,18 @@ final class TransferEngine implements TransferService {
                     }
                 } else {
                     RpcReply reply;
+                    String request = codec.encode(new BlockRequest(task.spec.source(),
+                        task.manifest.revision(), plan.remotePath(), index));
                     try {
-                        Peer peer = currentPeer(task.peer);
-                        reply = rpc.call(peer, Op.GET_BLOCK, codec.encode(new BlockRequest(
-                            task.spec.source(), task.manifest.revision(), plan.remotePath(), index)));
-                    } catch (RpcFailure ex) { throw ex; }
-                    catch (IOException ex) { throw new NetworkFailure("Peer unavailable", ex); }
+                        reply = task.requestBlock(request);
+                    } catch (RpcFailure stale) {
+                        if (stale.code() != ErrorCode.STALE_SOURCE) throw stale;
+                        if (task.state != TransferState.RUNNING) return;
+                        task.refreshManifest();
+                        if (task.state != TransferState.RUNNING) return;
+                        // A second stale response propagates without another refresh.
+                        reply = task.requestBlock(request);
+                    }
                     if (reply.payload() != null) task.networkBytes += reply.payload().length;
                     BlockReply block = codec.decode(reply.bodyJson(), BlockReply.class);
                     bytes = reply.payload();
