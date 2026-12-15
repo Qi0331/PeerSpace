@@ -2,7 +2,7 @@
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
 <?import javafx.geometry.Insets?>
-<BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.peerspace.ui.resource.ResourceController">
+<BorderPane styleClass="page" xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.peerspace.ui.resource.ResourceController">
   <center>
     <VBox spacing="14">
       <TabPane tabClosingPolicy="UNAVAILABLE" VBox.vgrow="ALWAYS">
@@ -16,8 +16,9 @@
                 <Button fx:id="browse" text="浏览 / 刷新" onAction="#browse"/>
               </HBox>
               <TableView fx:id="nearby" VBox.vgrow="ALWAYS" prefHeight="200">
+                  <columnResizePolicy><TableView fx:constant="CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS"/></columnResizePolicy>
                 <columns>
-                  <TableColumn fx:id="remoteName" text="共享资源" prefWidth="280"/>
+                  <TableColumn fx:id="remoteName" text="共享资源" prefWidth="260"/>
                   <TableColumn fx:id="remoteSize" text="大小" prefWidth="110"/>
                 </columns>
               </TableView>
@@ -27,7 +28,7 @@
                 <Button fx:id="subscribe" text="订阅文件夹" onAction="#subscribe"/>
               </HBox>
               <Label text="资源中的文件" styleClass="section-title"/>
-              <ListView fx:id="files" prefHeight="150" VBox.vgrow="SOMETIMES"/>
+              <ListView fx:id="files" prefHeight="110" VBox.vgrow="SOMETIMES"/>
             </VBox>
           </Tab>
           <Tab text="我的发布">
@@ -41,8 +42,9 @@
                 <Button fx:id="revoke" text="取消发布" onAction="#unpublish"/>
               </HBox>
               <TableView fx:id="mine" VBox.vgrow="ALWAYS">
+                  <columnResizePolicy><TableView fx:constant="CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS"/></columnResizePolicy>
                 <columns>
-                  <TableColumn fx:id="mineName" text="已发布资源" prefWidth="280"/>
+                  <TableColumn fx:id="mineName" text="已发布资源" prefWidth="260"/>
                   <TableColumn fx:id="mineSize" text="大小快照" prefWidth="110"/>
                 </columns>
               </TableView>
@@ -54,7 +56,7 @@
     </VBox>
   </center>
   <right>
-    <VBox fx:id="previewHost" spacing="14" prefWidth="300" minWidth="230" styleClass="detail-panel">
+    <VBox fx:id="previewHost" spacing="14" prefWidth="264" minWidth="220" styleClass="detail-panel">
       <padding><Insets top="12" right="0" bottom="12" left="18"/></padding>
       <Label text="文件详情与预览" styleClass="section-title"/>
       <Button text="选择本地文件预览" onAction="#previewLocal"/>

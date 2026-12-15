@@ -6,16 +6,15 @@
 <?import javafx.scene.layout.BorderPane?>
 <?import javafx.scene.layout.HBox?>
 <?import javafx.scene.layout.VBox?>
-<BorderPane xmlns:fx="http://javafx.com/fxml/1"
+<BorderPane styleClass="page" xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.peerspace.ui.transfer.TransferController">
     <top>
-        <VBox spacing="8.0" style="-fx-padding: 16;">
-            <Label text="传输中心" style="-fx-font-size: 20px; -fx-font-weight: bold;" />
-            <Label text="查看任务进度、网络速度，并控制当前任务。" />
-        </VBox>
+        <Label text="查看任务进度与网络速度，选择任务后可暂停、继续或取消。" styleClass="muted,table-intro"/>
     </top>
     <center>
         <TableView fx:id="transferTable" BorderPane.alignment="CENTER">
+            <columnResizePolicy><TableView fx:constant="CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS"/></columnResizePolicy>
+            <placeholder><Label text="暂无传输任务" styleClass="empty-state"/></placeholder>
             <columns>
                 <TableColumn fx:id="nameColumn" text="文件或文件夹" prefWidth="190" />
                 <TableColumn fx:id="peerColumn" text="设备 ID" prefWidth="240" />
@@ -27,14 +26,15 @@
         </TableView>
     </center>
     <bottom>
-        <VBox spacing="8.0" style="-fx-padding: 16;">
+        <VBox spacing="12" styleClass="table-actions">
             <Label fx:id="detailLabel" text="选择任务查看详情" wrapText="true" />
             <HBox spacing="8.0">
                 <Button fx:id="pauseButton" text="暂停" onAction="#pause" />
-                <Button fx:id="resumeButton" text="继续" onAction="#resume" />
+                <Button fx:id="resumeButton" styleClass="primary-button" text="继续" onAction="#resume" />
                 <Button fx:id="cancelButton" text="取消" onAction="#cancel" />
-                <Label fx:id="feedbackLabel" />
+
             </HBox>
+            <Label fx:id="feedbackLabel" visible="${feedbackLabel.text != ''}" managed="${feedbackLabel.visible}" wrapText="true" styleClass="status-message"/>
         </VBox>
     </bottom>
 </BorderPane>

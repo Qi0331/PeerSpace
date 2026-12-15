@@ -10,7 +10,7 @@
 <?import javafx.scene.layout.HBox?>
 
 <?import javafx.scene.layout.VBox?>
-<BorderPane xmlns:fx="http://javafx.com/fxml/1"
+<BorderPane styleClass="page" xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.peerspace.ui.history.HistoryController">
     <top>
         <VBox spacing="12">
@@ -29,6 +29,7 @@
     </top>
     <center>
         <TableView fx:id="historyTable">
+            <columnResizePolicy><TableView fx:constant="CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS"/></columnResizePolicy>
                 <columns>
                     <TableColumn fx:id="timeColumn" text="时间" prefWidth="120" />
                     <TableColumn fx:id="kindColumn" text="类型" prefWidth="60" />
@@ -49,7 +50,7 @@
                 <Button fx:id="copyButton" text="复制文本" onAction="#copyText" />
                 <Button fx:id="previewButton" text="快速预览" onAction="#preview" />
             </HBox>
-            <TextArea fx:id="previewArea" editable="false" prefRowCount="5" wrapText="true"
+            <TextArea fx:id="previewArea" editable="false" prefRowCount="3" wrapText="true"
                       styleClass="code-preview" promptText="选中一条记录后可查看预览信息" />
         </VBox>
     </bottom>

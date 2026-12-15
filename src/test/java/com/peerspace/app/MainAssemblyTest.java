@@ -51,8 +51,22 @@ class MainAssemblyTest {
         onFx(() -> {
             assertEquals(1000, stage.getMinWidth());
             assertEquals(650, stage.getMinHeight());
+            stage.setWidth(stage.getMinWidth());
+            stage.setHeight(stage.getMinHeight());
+            var root = stage.getScene().getRoot();
+            var content = (javafx.scene.layout.StackPane) root.lookup("#content");
             for (String id : java.util.List.of("quick", "resource", "sync", "transfer", "history", "settings")) {
                 assertNotNull(stage.getScene().getRoot().lookup("#" + id), "缺少导航按钮 " + id);
+                ((javafx.scene.control.Button) root.lookup("#" + id)).fire();
+                root.applyCss();
+                root.layout();
+                assertEquals(1, content.getChildren().size());
+                var page = content.getChildren().getFirst();
+                assertTrue(page.getStyleClass().contains("page"), id);
+                assertNotNull(page.lookup(".primary-button"), id);
+                assertNotNull(page.lookup(".status-message"), id);
+                assertTrue(page.getBoundsInParent().getWidth() <= content.getWidth() + 1, id);
+                assertTrue(page.getBoundsInParent().getHeight() <= content.getHeight() + 1, id);
             }
             assertNotNull(stage.getScene().getRoot().lookup("#content"));
             return null;
