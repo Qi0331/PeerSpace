@@ -169,9 +169,19 @@ class TwoInstanceSmokeTest {
 
             byte[] changed = twoBlocks((byte) 1, (byte) 9);
             Files.write(source.resolve("big.bin"), changed);
-            a.sync.check(subscriptionId).toCompletableFuture().get(60, TimeUnit.SECONDS);
-            await(() -> stateOf(syncA, subscriptionId) == SyncState.UPDATE_AVAILABLE, 30,
-                    "手动检查必须只标记更新: " + syncA.subscriptions());
+            // UP_TO_DATE becomes visible before the initial history write releases the
+            // per-subscription guard. A check during that window is coalesced, and
+            // manual subscriptions have no timer to issue the missing check for us.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            do {
+                syncA.check(subscriptionId).toCompletableFuture().get(60, TimeUnit.SECONDS);
+                if (stateOf(syncA, subscriptionId) != SyncState.UP_TO_DATE) break;
+                Thread.sleep(50);
+            } while (System.nanoTime() < deadline);
+            assertEquals(SyncState.UPDATE_AVAILABLE, stateOf(syncA, subscriptionId),
+                    () -> "手动检查必须只标记更新: " + syncA.subscriptions());
+            assertArrayEquals(twoBlocks, Files.readAllBytes(localRoot.resolve("big.bin")),
+                    "手动检查不能提前下载新内容");
             a.sync.sync(subscriptionId).toCompletableFuture().get(90, TimeUnit.SECONDS);
             await(() -> stateOf(syncA, subscriptionId) == SyncState.UP_TO_DATE, 30,
                     "手动同步未完成: " + syncA.subscriptions());
