@@ -150,7 +150,7 @@ async function preview(action,id){
     if(!data || version!==previewVersion) return;
     const {meta,content}=data;
     const origin=action==="remote"?"远程 · "+$("owners").selectedOptions[0].textContent:"本地";
-  const html='<p>'+escapeText(origin)+" · "+escapeText(meta.type)+" · "+bytes(meta.size)+" · "+new Date(meta.modifiedAt).toLocaleString()+(meta.truncated?" · 已截断":"")+'</p>'+
+    const html='<p>'+escapeText(origin)+" · "+escapeText(meta.type)+" · "+bytes(meta.size)+" · "+new Date(meta.modifiedAt).toLocaleString()+(meta.truncated?" · 已截断":"")+'</p>'+
         (meta.kind==="IMAGE_PNG"?'<img alt="图片预览" src="data:image/png;base64,'+content+'">':'<pre>'+escapeText(content)+'</pre>');
     if(action==="remote") $("preview").innerHTML=html;
     else dialog(meta.name,html);
@@ -159,6 +159,7 @@ async function send(){
     if(sending) return;
     const isText=mode==="text";
     const text=$("message").value;
+    if(isText && new Blob([text]).size>65536) throw Error("文本超过 64 KiB，请分段发送");
     const jobs=[];
     for(const id of selected){
         if(isText) jobs.push(call("text",{id,text}));
@@ -267,7 +268,7 @@ function boot(){
         b.disabled=true;
         try { await act(b.dataset.act,b.dataset.id) }
         catch(e){report(e)}
-        finally { if(b.id!=="send" && b.id!=="prev" && b.id!=="next") b.disabled=false; }
+        finally { if(b.id==="send") summary(); else if(b.id!=="prev" && b.id!=="next") b.disabled=false; }
     });
     $("peers").onchange=e=>{
         const id=e.target.dataset.peer;

@@ -164,6 +164,11 @@ class TransferModuleTest {
             awaitTask(pair.right.transfer, id);
             assertEquals(TransferState.COMPLETED,
                 pair.right.transfer.await(id).toCompletableFuture().get(20, TimeUnit.SECONDS).state());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!pair.right.store.history.containsKey(id) && System.nanoTime() < deadline) Thread.sleep(10);
+            assertNotNull(pair.right.store.history.get(id));
+            assertEquals(pair.right.download.resolve("same (1).txt"),
+                    Path.of(pair.right.store.history.get(id).localPath()));
             assertEquals("keep this", Files.readString(original));
             assertEquals("new content", Files.readString(pair.right.download.resolve("same (1).txt")));
         }
@@ -262,7 +267,7 @@ class TransferModuleTest {
         Pair pair = new Pair(temp);
         Endpoint replacement = null;
         try {
-            byte[] content = new byte[BLOCK_BYTES * 2 + 3];
+            byte[] content = new byte[BLOCK_BYTES * 101];
             new java.util.Random(53).nextBytes(content);
             Path source = temp.resolve("resume.bin");
             Files.write(source, content);
@@ -280,7 +285,7 @@ class TransferModuleTest {
             pair.left.devices.other = replacement.peer;
             replacement.transfer.start();
             replacement.transfer.control(id, Control.RESUME).toCompletableFuture().get(10, TimeUnit.SECONDS);
-            TransferView done = replacement.transfer.await(id).toCompletableFuture().get(20, TimeUnit.SECONDS);
+            TransferView done = replacement.transfer.await(id).toCompletableFuture().get(120, TimeUnit.SECONDS);
             assertEquals(TransferState.COMPLETED, done.state());
             assertEquals(content.length, done.networkBytes(), "first verified block was not re-requested");
             assertArrayEquals(content, Files.readAllBytes(replacement.download.resolve("resume.bin")));

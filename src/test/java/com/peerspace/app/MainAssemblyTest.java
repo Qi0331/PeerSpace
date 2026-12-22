@@ -160,7 +160,12 @@ class MainAssemblyTest {
             onFx(() -> {
                 engine.executeScript("$('nav-quick').click(); $('textMode').click()");
                 assertEquals(false, engine.executeScript("$('message').hidden"));
-                engine.executeScript("$('fileMode').click(); $('toast').hidden=true");
+                engine.executeScript("selected.add('size-check'); $('message').value='中'.repeat(21846); summary(); $('send').click()");
+                return null;
+            });
+            awaitScript(engine, "$('toast').textContent.includes('64 KiB') && !$('send').disabled");
+            onFx(() -> {
+                engine.executeScript("selected.delete('size-check'); $('message').value=''; $('fileMode').click(); $('toast').hidden=true");
                 return null;
             });
             awaitScript(engine, "!$('fileArea').hidden && $('send').disabled");

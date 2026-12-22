@@ -67,6 +67,49 @@ import static org.junit.jupiter.api.Assertions.*;
 class TwoInstanceSmokeTest {
     @TempDir Path temp;
 
+    @Test void fourLoopbackInstancesKeepThreeRecipientsIndependent() throws Exception {
+        List<Instance> nodes = new ArrayList<>();
+        List<Integer> ports = new ArrayList<>();
+        try {
+            for (int i = 0; i < 4; i++) {
+                int port = freePort();
+                ports.add(port);
+                var approval = new SwitchApproval();
+                approval.accept = i != 2;
+                Instance node = Instance.create(temp.resolve("node-" + i), "设备-" + i, port, approval);
+                nodes.add(node);
+                node.start();
+            }
+            Instance sender = nodes.getFirst();
+            Path file = Files.writeString(temp.resolve("广播.txt"), "one to three");
+            List<CompletableFuture<UUID>> submissions = new ArrayList<>();
+            for (int i = 1; i < nodes.size(); i++) {
+                Peer peer = sender.network.devices().connect("127.0.0.1", ports.get(i))
+                        .toCompletableFuture().get(10, TimeUnit.SECONDS);
+                nodes.get(i).network.devices().connect("127.0.0.1", ports.getFirst())
+                        .toCompletableFuture().get(10, TimeUnit.SECONDS);
+                submissions.add(sender.transfers.send(peer, file).toCompletableFuture());
+            }
+            var ids = new java.util.HashSet<UUID>();
+            for (int i = 1; i < nodes.size(); i++) {
+                UUID id = submissions.get(i - 1).get(15, TimeUnit.SECONDS);
+                assertTrue(ids.add(id));
+                TransferView view = sender.transfers.await(id).toCompletableFuture().get(45, TimeUnit.SECONDS);
+                Path received = nodes.get(i).download.resolve(file.getFileName());
+                if (i == 2) {
+                    assertEquals(TransferState.REJECTED, view.state(), view.message());
+                    assertTrue(Files.notExists(received));
+                } else {
+                    assertEquals(TransferState.COMPLETED, view.state(), view.message());
+                    assertEquals(-1L, Files.mismatch(file, received));
+                }
+            }
+            assertEquals(3, ids.size());
+        } finally {
+            for (Instance node : nodes) node.close();
+        }
+    }
+
     @Test void endToEndTransferSharePreviewAndSubscription() throws Exception {
         Path dirA = temp.resolve("a"), dirB = temp.resolve("b");
         var approvalA = new SwitchApproval();
@@ -220,11 +263,14 @@ class TwoInstanceSmokeTest {
             assertEquals("本地修改", Files.readString(localRoot.resolve("a.txt"), StandardCharsets.UTF_8));
 
             // --- restart: history, settings, publications and subscriptions survive -------------
+            var preferences = new Contracts.Settings("设备-A", dirA.resolve("新目录").toAbsolutePath(), 3, true);
+            a.network.devices().updateSettings(preferences).toCompletableFuture().get(10, TimeUnit.SECONDS);
             a.close(); b.close();
-            a = Instance.reopen(dirA, "设备-A", portA, approvalA);
+            a = Instance.reopen(dirA, "不应覆盖已存名称", portA, approvalA);
             b = Instance.reopen(dirB, "设备-B", portB, approvalB);
             a.start(); b.start();
             assertEquals("设备-A", a.network.devices().settings().deviceName());
+            assertEquals(preferences, a.network.devices().settings());
             assertFalse(a.store.searchHistory("", 200, 0).isEmpty(), "重启后历史必须仍在");
             assertTrue(b.shares.localResources().stream().anyMatch(r -> r.id().equals(published.id())),
                     "重启后发布必须恢复");
@@ -233,6 +279,10 @@ class TwoInstanceSmokeTest {
             assertNotNull(peerB2);
 
             // --- unsubscribe keeps files; unpublish revokes the old token ---------------------
+            b.shares.unpublish(subscriptionResource.id()).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            a.sync.check(subscriptionId).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertEquals(SyncState.ERROR, a.sync.subscriptions().getFirst().state());
+            assertTrue(a.sync.subscriptions().getFirst().message().contains("授权"));
             a.sync.unsubscribe(subscriptionId).toCompletableFuture().get(30, TimeUnit.SECONDS);
             assertTrue(a.sync.subscriptions().isEmpty());
             assertTrue(Files.isRegularFile(localRoot.resolve("big.bin")), "取消订阅必须保留已下载文件");
@@ -287,7 +337,9 @@ class TwoInstanceSmokeTest {
                 settings.addProperty("downloadDir", download.toAbsolutePath().toString());
                 settings.addProperty("parallelism", 2);
                 settings.addProperty("autoSyncDefault", false);
+                if (store.get("net.settings", "self").isEmpty()) {
                 store.put("net.settings", "self", settings.toString());
+            }
                 Network network = NetworkModule.create(store, approval, data, port, false);
                 SourceRegistry sources = new SourceRegistryImpl();
                 TransferService transfers = TransferModule.create(network.rpc(), network.router(), network.codec(),

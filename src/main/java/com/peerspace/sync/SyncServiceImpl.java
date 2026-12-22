@@ -298,7 +298,25 @@ final class SyncServiceImpl implements SyncService {
             }
             Peer peer = found.get();
             SourceRef source = new SourceRef(SourceKind.SHARE, subscription.resourceId, subscription.token);
-            Manifest manifest = await(transfers.manifest(peer, source));
+            Manifest manifest;
+            try {
+                manifest = await(transfers.manifest(peer, source));
+                subscription.authorizationLost = false;
+            } catch (RuntimeException failure) {
+                Throwable cause = failure;
+                while (cause.getCause() != null && !(cause instanceof com.peerspace.contract.Contracts.RpcFailure)) {
+                    cause = cause.getCause();
+                }
+                if (cause instanceof com.peerspace.contract.Contracts.RpcFailure rpc
+                        && rpc.code() == com.peerspace.contract.Contracts.ErrorCode.NOT_AUTHORIZED) {
+                    subscription.authorizationLost = true;
+                    transition(subscription, SyncState.ERROR, "授权已失效，请确认发布状态后重新订阅");
+                    persist(subscription);
+                    writeHistory(subscription, peer.name(), SyncState.ERROR, 0L, 0L);
+                    return;
+                }
+                throw failure;
+            }
             if (!isActive(subscription)) {
                 return;
             }
@@ -512,7 +530,7 @@ final class SyncServiceImpl implements SyncService {
         for (Subscription subscription : List.copyOf(subscriptions.values())) {
             // Manual subscriptions still detect changes. Leave the initial forced
             // sync to checkAsync so polling cannot claim its running slot.
-            if (subscription.state == SyncState.WAITING) {
+            if (subscription.authorizationLost || subscription.state == SyncState.WAITING) {
                 continue;
             }
             try {
@@ -665,6 +683,7 @@ final class SyncServiceImpl implements SyncService {
         final String localRoot;
         final String name;
 
+        volatile boolean authorizationLost;
         volatile boolean autoUpdate;
         volatile long lastSyncAt;
         volatile SyncState state = SyncState.WAITING;

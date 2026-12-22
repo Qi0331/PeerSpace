@@ -1225,10 +1225,19 @@ final class TransferEngine implements TransferService {
         }
     }
 
+    private String historyPath(AbstractTransferTask task) {
+        if (task instanceof SendTask send) return send.source.toString();
+        if (!(task instanceof ReceiveTask receive) || task.state != TransferState.COMPLETED) return null;
+        DownloadSpec spec = receive.spec;
+        if (spec.manifest().directory()) return spec.destinationRoot().toString();
+        if (spec.files().size() != 1) return null;
+        return spec.destinationRoot().resolve(spec.files().getFirst().targetPath()).normalize().toString();
+    }
+
     private void history(AbstractTransferTask task) {
         store.upsertHistory(new HistoryItem(task.id, HistoryKind.FILE, task.direction, task.peer.id(),
             task.peer.name(), task.name, task.state.name(), Instant.now().toEpochMilli(),
             task.totalBytes, task.networkBytes, null,
-            task instanceof ReceiveTask receive ? receive.spec.destinationRoot().toString() : null));
+            historyPath(task)));
     }
 }
