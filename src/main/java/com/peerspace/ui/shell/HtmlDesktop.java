@@ -151,6 +151,25 @@ public final class HtmlDesktop implements AutoCloseable {
         return CompletableFuture.completedFuture(value);
     }
 
+    private static String historyKey(HistoryItem item) {
+        return item.id() + "-" + item.kind() + "-" + item.direction();
+    }
+
+    private JsonObject historyRow(HistoryItem item) {
+        var row = json.toJsonTree(item).getAsJsonObject();
+        row.addProperty("key", historyKey(item));
+        if (item.localPath() != null && !item.localPath().isBlank()) {
+            try {
+                Path path = Path.of(item.localPath());
+                row.addProperty("previewable", java.nio.file.Files.isRegularFile(path));
+                row.addProperty("missing", java.nio.file.Files.notExists(path));
+            } catch (java.nio.file.InvalidPathException invalid) {
+                row.addProperty("missing", true);
+            }
+        }
+        return row;
+    }
+
     private CompletionStage<?> run(String action, JsonObject args) {
         String id = args.has("id") ? args.get("id").getAsString() : "";
         var devices = context.devices();
@@ -184,15 +203,18 @@ public final class HtmlDesktop implements AutoCloseable {
                     args.get("auto").getAsBoolean()));
             case "history" -> {
                 int version = ++historyVersion;
-                yield CompletableFuture.supplyAsync(() -> context.store().searchHistory(
-                        args.get("query").getAsString(), 21, args.get("offset").getAsInt()), database)
-                        .thenApplyAsync(items -> {
-                            if (version == historyVersion) history = items;
-                            return items;
+                yield CompletableFuture.supplyAsync(() -> {
+                    var items = context.store().searchHistory(
+                            args.get("query").getAsString(), 21, args.get("offset").getAsInt());
+                    return Map.entry(items, items.stream().map(this::historyRow).toList());
+                }, database)
+                        .thenApplyAsync(result -> {
+                            if (version == historyVersion) history = result.getKey();
+                            return result.getValue();
                         }, Platform::runLater);
             }
             case "copy", "past" -> {
-                var item = history.stream().filter(h -> h.id().toString().equals(id)).findFirst().orElseThrow();
+                var item = history.stream().filter(h -> historyKey(h).equals(id)).findFirst().orElseThrow();
                 if (action.equals("past")) yield preview(context.preview().local(Path.of(item.localPath())));
                 var content = new ClipboardContent();
                 content.putString(Objects.requireNonNull(item.text()));

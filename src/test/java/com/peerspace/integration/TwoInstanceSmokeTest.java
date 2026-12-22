@@ -67,6 +67,49 @@ import static org.junit.jupiter.api.Assertions.*;
 class TwoInstanceSmokeTest {
     @TempDir Path temp;
 
+    @Test void fourLoopbackInstancesKeepThreeRecipientsIndependent() throws Exception {
+        List<Instance> nodes = new ArrayList<>();
+        List<Integer> ports = new ArrayList<>();
+        try {
+            for (int i = 0; i < 4; i++) {
+                int port = freePort();
+                ports.add(port);
+                var approval = new SwitchApproval();
+                approval.accept = i != 2;
+                Instance node = Instance.create(temp.resolve("node-" + i), "设备-" + i, port, approval);
+                nodes.add(node);
+                node.start();
+            }
+            Instance sender = nodes.getFirst();
+            Path file = Files.writeString(temp.resolve("广播.txt"), "one to three");
+            List<CompletableFuture<UUID>> submissions = new ArrayList<>();
+            for (int i = 1; i < nodes.size(); i++) {
+                Peer peer = sender.network.devices().connect("127.0.0.1", ports.get(i))
+                        .toCompletableFuture().get(10, TimeUnit.SECONDS);
+                nodes.get(i).network.devices().connect("127.0.0.1", ports.getFirst())
+                        .toCompletableFuture().get(10, TimeUnit.SECONDS);
+                submissions.add(sender.transfers.send(peer, file).toCompletableFuture());
+            }
+            var ids = new java.util.HashSet<UUID>();
+            for (int i = 1; i < nodes.size(); i++) {
+                UUID id = submissions.get(i - 1).get(15, TimeUnit.SECONDS);
+                assertTrue(ids.add(id));
+                TransferView view = sender.transfers.await(id).toCompletableFuture().get(45, TimeUnit.SECONDS);
+                Path received = nodes.get(i).download.resolve(file.getFileName());
+                if (i == 2) {
+                    assertEquals(TransferState.REJECTED, view.state(), view.message());
+                    assertTrue(Files.notExists(received));
+                } else {
+                    assertEquals(TransferState.COMPLETED, view.state(), view.message());
+                    assertEquals(-1L, Files.mismatch(file, received));
+                }
+            }
+            assertEquals(3, ids.size());
+        } finally {
+            for (Instance node : nodes) node.close();
+        }
+    }
+
     @Test void endToEndTransferSharePreviewAndSubscription() throws Exception {
         Path dirA = temp.resolve("a"), dirB = temp.resolve("b");
         var approvalA = new SwitchApproval();
@@ -155,8 +198,8 @@ class TwoInstanceSmokeTest {
             Path source = temp.resolve("订阅源");
             Files.createDirectories(source);
             Files.writeString(source.resolve("a.txt"), "v1", StandardCharsets.UTF_8);
-            byte[] twoBlocks = twoBlocks((byte) 1, (byte) 2);
-            Files.write(source.resolve("big.bin"), twoBlocks);
+            byte[] sampleFile = sampleFile((byte) 1, (byte) 2);
+            Files.write(source.resolve("big.bin"), sampleFile);
             ResourceInfo subscriptionResource = b.shares.publish(source).toCompletableFuture().get(120, TimeUnit.SECONDS);
             Path localRoot = temp.resolve("订阅副本");
             final SyncService syncA = a.sync;
@@ -165,13 +208,26 @@ class TwoInstanceSmokeTest {
             await(() -> stateOf(syncA, subscriptionId) == SyncState.UP_TO_DATE, 60,
                     "首次订阅同步未完成: " + a.sync.subscriptions());
             assertEquals("v1", Files.readString(localRoot.resolve("a.txt"), StandardCharsets.UTF_8));
-            assertArrayEquals(twoBlocks, Files.readAllBytes(localRoot.resolve("big.bin")));
+            assertArrayEquals(sampleFile, Files.readAllBytes(localRoot.resolve("big.bin")));
 
-            byte[] changed = twoBlocks((byte) 1, (byte) 9);
+            final ShareService sharesA = a.shares;
+            var overlap = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                    sharesA.publish(localRoot.resolve("a.txt")).toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertTrue(overlap.getCause().getMessage().contains("重叠"));
+            Path publishedRoot = Files.createDirectory(temp.resolve("独立发布"));
+            var own = sharesA.publish(Files.writeString(publishedRoot.resolve("local.txt"), "local")).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            var reverse = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                    syncA.subscribe(peerB, subscriptionResource, publishedRoot, false)
+                            .toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertTrue(reverse.getCause().getMessage().contains("重叠"));
+            sharesA.unpublish(own.id()).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertEquals(1, syncA.subscriptions().size());
+
+            byte[] changed = sampleFile((byte) 1, (byte) 9);
             Files.write(source.resolve("big.bin"), changed);
             // UP_TO_DATE becomes visible before the initial history write releases the
             // per-subscription guard. A check during that window is coalesced, and
-            // manual subscriptions have no timer to issue the missing check for us.
+            // retry explicitly here to exercise the manual action before the next poll.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             do {
                 syncA.check(subscriptionId).toCompletableFuture().get(60, TimeUnit.SECONDS);
@@ -180,7 +236,7 @@ class TwoInstanceSmokeTest {
             } while (System.nanoTime() < deadline);
             assertEquals(SyncState.UPDATE_AVAILABLE, stateOf(syncA, subscriptionId),
                     () -> "手动检查必须只标记更新: " + syncA.subscriptions());
-            assertArrayEquals(twoBlocks, Files.readAllBytes(localRoot.resolve("big.bin")),
+            assertArrayEquals(sampleFile, Files.readAllBytes(localRoot.resolve("big.bin")),
                     "手动检查不能提前下载新内容");
             a.sync.sync(subscriptionId).toCompletableFuture().get(90, TimeUnit.SECONDS);
             await(() -> stateOf(syncA, subscriptionId) == SyncState.UP_TO_DATE, 30,
@@ -190,7 +246,7 @@ class TwoInstanceSmokeTest {
                     .filter(v -> v.kind() == TransferKind.SUBSCRIPTION && v.state() == TransferState.COMPLETED)
                     .min(java.util.Comparator.comparingLong(TransferView::networkBytes)).orElse(null);
             assertNotNull(incremental);
-            assertTrue(incremental.networkBytes() <= BLOCK_BYTES + 64 * 1024L,
+            assertEquals((long) BLOCK_BYTES, incremental.networkBytes(),
                     "只应传输变化的块，实际 " + incremental.networkBytes());
 
             // local edit + remote edit -> conflict, local copy preserved and not downloaded
@@ -207,11 +263,14 @@ class TwoInstanceSmokeTest {
             assertEquals("本地修改", Files.readString(localRoot.resolve("a.txt"), StandardCharsets.UTF_8));
 
             // --- restart: history, settings, publications and subscriptions survive -------------
+            var preferences = new Contracts.Settings("设备-A", dirA.resolve("新目录").toAbsolutePath(), 3, true);
+            a.network.devices().updateSettings(preferences).toCompletableFuture().get(10, TimeUnit.SECONDS);
             a.close(); b.close();
-            a = Instance.reopen(dirA, "设备-A", portA, approvalA);
+            a = Instance.reopen(dirA, "不应覆盖已存名称", portA, approvalA);
             b = Instance.reopen(dirB, "设备-B", portB, approvalB);
             a.start(); b.start();
             assertEquals("设备-A", a.network.devices().settings().deviceName());
+            assertEquals(preferences, a.network.devices().settings());
             assertFalse(a.store.searchHistory("", 200, 0).isEmpty(), "重启后历史必须仍在");
             assertTrue(b.shares.localResources().stream().anyMatch(r -> r.id().equals(published.id())),
                     "重启后发布必须恢复");
@@ -220,6 +279,10 @@ class TwoInstanceSmokeTest {
             assertNotNull(peerB2);
 
             // --- unsubscribe keeps files; unpublish revokes the old token ---------------------
+            b.shares.unpublish(subscriptionResource.id()).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            a.sync.check(subscriptionId).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertEquals(SyncState.ERROR, a.sync.subscriptions().getFirst().state());
+            assertTrue(a.sync.subscriptions().getFirst().message().contains("授权"));
             a.sync.unsubscribe(subscriptionId).toCompletableFuture().get(30, TimeUnit.SECONDS);
             assertTrue(a.sync.subscriptions().isEmpty());
             assertTrue(Files.isRegularFile(localRoot.resolve("big.bin")), "取消订阅必须保留已下载文件");
@@ -274,7 +337,9 @@ class TwoInstanceSmokeTest {
                 settings.addProperty("downloadDir", download.toAbsolutePath().toString());
                 settings.addProperty("parallelism", 2);
                 settings.addProperty("autoSyncDefault", false);
+                if (store.get("net.settings", "self").isEmpty()) {
                 store.put("net.settings", "self", settings.toString());
+            }
                 Network network = NetworkModule.create(store, approval, data, port, false);
                 SourceRegistry sources = new SourceRegistryImpl();
                 TransferService transfers = TransferModule.create(network.rpc(), network.router(), network.codec(),
@@ -329,10 +394,10 @@ class TwoInstanceSmokeTest {
         await(() -> store.searchHistory("", 200, 0).stream()
                 .anyMatch(h -> h.kind() == kind && state.equals(h.state())), 20, message);
     }
-    private static byte[] twoBlocks(byte first, byte second) {
-        byte[] data = new byte[2 * BLOCK_BYTES];
+    private static byte[] sampleFile(byte first, byte second) {
+        byte[] data = new byte[16 * BLOCK_BYTES];
         java.util.Arrays.fill(data, 0, BLOCK_BYTES, first);
-        java.util.Arrays.fill(data, BLOCK_BYTES, data.length, second);
+        java.util.Arrays.fill(data, BLOCK_BYTES, 2 * BLOCK_BYTES, second);
         return data;
     }
 }

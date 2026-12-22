@@ -1,5 +1,8 @@
 package com.peerspace.app;
 
+import com.peerspace.contract.Contracts.*;
+import com.peerspace.persistence.PersistenceModule;
+import java.util.UUID;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,6 +116,14 @@ class MainAssemblyTest {
 
     @Test void htmlDesktopNavigatesAndUsesRealServices() throws Exception {
         Path data = temp.resolve("html");
+        Path present = Files.writeString(temp.resolve("present.txt"), "ok");
+        try (var store = PersistenceModule.open(data.resolve("peerspace.db"))) {
+            for (Path file : java.util.List.of(present, temp.resolve("deleted.txt"))) {
+                store.upsertHistory(new HistoryItem(UUID.randomUUID(), HistoryKind.FILE, Direction.RECEIVE,
+                        UUID.randomUUID(), "设备", file.getFileName().toString(), "COMPLETED",
+                        System.currentTimeMillis(), 2, 2, null, file.toString()));
+            }
+        }
         int tcp = port();
         Stage stage = onFx(Stage::new);
         Main app = new Main();
@@ -142,11 +153,19 @@ class MainAssemblyTest {
                 engine.executeScript("$('name').value='集成测试'; document.querySelector('[data-act=save]').click()");
                 return null;
             });
+            awaitScript(engine, "$('records').textContent.includes('本地文件已缺失') && "
+                    + "$('records').querySelectorAll('[data-act=past]').length === 1 && "
+                    + "$('records').querySelector('[data-act=past]').closest('.row').textContent.includes('present.txt')");
             awaitScript(engine, "snapshot.settings.deviceName === '集成测试' && $('number').textContent === '1'");
             onFx(() -> {
                 engine.executeScript("$('nav-quick').click(); $('textMode').click()");
                 assertEquals(false, engine.executeScript("$('message').hidden"));
-                engine.executeScript("$('fileMode').click(); $('toast').hidden=true");
+                engine.executeScript("selected.add('size-check'); $('message').value='中'.repeat(21846); summary(); $('send').click()");
+                return null;
+            });
+            awaitScript(engine, "$('toast').textContent.includes('64 KiB') && !$('send').disabled");
+            onFx(() -> {
+                engine.executeScript("selected.delete('size-check'); $('message').value=''; $('fileMode').click(); $('toast').hidden=true");
                 return null;
             });
             awaitScript(engine, "!$('fileArea').hidden && $('send').disabled");

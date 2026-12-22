@@ -140,16 +140,17 @@ async function loadHistory(){
     $("prev").disabled=offset===0;
     $("next").disabled=items.length<=20;
     $("records").innerHTML=items.slice(0,20).map(r=>row(r.title,
-        [new Date(r.time).toLocaleString(),r.peerName,r.direction==="SEND"?"发送":"接收",states[r.state]||r.state,bytes(r.totalBytes),"网络 "+bytes(r.networkBytes),r.localPath].filter(Boolean).join(" · "),
-        r.text!=null?button("read","查看文本",r.id)+button("copy","复制",r.id):r.localPath?button("past","预览",r.id):"",
-        r.text!=null?'<pre hidden id="record-'+r.id+'">'+escapeText(r.text)+'</pre>':"")).join("")||empty("暂无匹配记录");
+        [new Date(r.time).toLocaleString(),r.peerName,r.direction==="SEND"?"发送":"接收",states[r.state]||r.state,bytes(r.totalBytes),"网络 "+bytes(r.networkBytes),r.localPath,r.missing?"本地文件已缺失":""].filter(Boolean).join(" · "),
+        r.text!=null?button("read","查看文本",r.key)+button("copy","复制",r.key):r.previewable&&!r.missing?button("past","预览",r.key):"",
+        r.text!=null?'<pre hidden id="record-'+r.key+'">'+escapeText(r.text)+'</pre>':"")).join("")||empty("暂无匹配记录");
 }
 async function preview(action,id){
     const version=++previewVersion;
     const data=await call(action,{id});
     if(!data || version!==previewVersion) return;
     const {meta,content}=data;
-    const html='<p>'+escapeText(meta.type)+" · "+bytes(meta.size)+" · "+new Date(meta.modifiedAt).toLocaleString()+(meta.truncated?" · 已截断":"")+'</p>'+
+    const origin=action==="remote"?"远程 · "+$("owners").selectedOptions[0].textContent:"本地";
+    const html='<p>'+escapeText(origin)+" · "+escapeText(meta.type)+" · "+bytes(meta.size)+" · "+new Date(meta.modifiedAt).toLocaleString()+(meta.truncated?" · 已截断":"")+'</p>'+
         (meta.kind==="IMAGE_PNG"?'<img alt="图片预览" src="data:image/png;base64,'+content+'">':'<pre>'+escapeText(content)+'</pre>');
     if(action==="remote") $("preview").innerHTML=html;
     else dialog(meta.name,html);
@@ -158,6 +159,7 @@ async function send(){
     if(sending) return;
     const isText=mode==="text";
     const text=$("message").value;
+    if(isText && new Blob([text]).size>65536) throw Error("文本超过 64 KiB，请分段发送");
     const jobs=[];
     for(const id of selected){
         if(isText) jobs.push(call("text",{id,text}));
@@ -244,10 +246,10 @@ async function act(action,id){
             else $("toast").hidden=true;
             break;
         case "inspect":{
-            const version=++previewVersion;
+            const version=++previewVersion, browser=browseVersion;
             toast("正在申请预览权限…");
             const paths=await call(action,{id});
-            if(version!==previewVersion || page!=="resource" || $("nearby").hidden) return;
+            if(version!==previewVersion || browser!==browseVersion || page!=="resource" || $("nearby").hidden) return;
             $("toast").hidden=true;
             if(!paths.length) return toast("文件夹为空");
             dialog("文件预览",'<select id="entries">'+paths.map((p,i)=>'<option value="'+i+'">'+escapeText(p)+'</option>').join("")+'</select><div id="preview"></div>');
@@ -266,7 +268,7 @@ function boot(){
         b.disabled=true;
         try { await act(b.dataset.act,b.dataset.id) }
         catch(e){report(e)}
-        finally { if(b.id!=="send" && b.id!=="prev" && b.id!=="next") b.disabled=false; }
+        finally { if(b.id==="send") summary(); else if(b.id!=="prev" && b.id!=="next") b.disabled=false; }
     });
     $("peers").onchange=e=>{
         const id=e.target.dataset.peer;

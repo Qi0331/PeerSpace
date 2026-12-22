@@ -27,6 +27,25 @@ import static org.junit.jupiter.api.Assertions.*;
 class TransferModuleTest {
     @TempDir Path temp;
 
+    @Test void failedRegistrationDoesNotLeavePendingTasks() throws Exception {
+        try (Pair pair = new Pair(temp)) {
+            Path source = Files.writeString(temp.resolve("retry.txt"), "retry");
+            for (String namespace : List.of("transfer.tasks", "transfer.offers")) {
+                pair.left.store.failNamespace = namespace;
+                var failure = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                        pair.left.transfer.send(pair.right.peer, source).toCompletableFuture().get(10, TimeUnit.SECONDS));
+                assertEquals("模拟写入失败", failure.getCause().getMessage());
+                assertTrue(pair.left.transfer.transfers().isEmpty());
+                assertTrue(pair.left.store.list("transfer.tasks").isEmpty());
+                assertTrue(pair.left.store.list("transfer.offers").isEmpty());
+            }
+            pair.left.store.failNamespace = null;
+            UUID id = pair.left.transfer.send(pair.right.peer, source).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertEquals(TransferState.COMPLETED,
+                    pair.left.transfer.await(id).toCompletableFuture().get(20, TimeUnit.SECONDS).state());
+        }
+    }
+
     @Test void receiverPullsUnicodeFileAndReportsProgress() throws Exception {
         try (Pair pair = new Pair(temp)) {
             byte[] content = new byte[BLOCK_BYTES + 19];
@@ -145,6 +164,11 @@ class TransferModuleTest {
             awaitTask(pair.right.transfer, id);
             assertEquals(TransferState.COMPLETED,
                 pair.right.transfer.await(id).toCompletableFuture().get(20, TimeUnit.SECONDS).state());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!pair.right.store.history.containsKey(id) && System.nanoTime() < deadline) Thread.sleep(10);
+            assertNotNull(pair.right.store.history.get(id));
+            assertEquals(pair.right.download.resolve("same (1).txt"),
+                    Path.of(pair.right.store.history.get(id).localPath()));
             assertEquals("keep this", Files.readString(original));
             assertEquals("new content", Files.readString(pair.right.download.resolve("same (1).txt")));
         }
@@ -243,7 +267,7 @@ class TransferModuleTest {
         Pair pair = new Pair(temp);
         Endpoint replacement = null;
         try {
-            byte[] content = new byte[BLOCK_BYTES * 2 + 3];
+            byte[] content = new byte[BLOCK_BYTES * 101];
             new java.util.Random(53).nextBytes(content);
             Path source = temp.resolve("resume.bin");
             Files.write(source, content);
@@ -261,7 +285,7 @@ class TransferModuleTest {
             pair.left.devices.other = replacement.peer;
             replacement.transfer.start();
             replacement.transfer.control(id, Control.RESUME).toCompletableFuture().get(10, TimeUnit.SECONDS);
-            TransferView done = replacement.transfer.await(id).toCompletableFuture().get(20, TimeUnit.SECONDS);
+            TransferView done = replacement.transfer.await(id).toCompletableFuture().get(120, TimeUnit.SECONDS);
             assertEquals(TransferState.COMPLETED, done.state());
             assertEquals(content.length, done.networkBytes(), "first verified block was not re-requested");
             assertArrayEquals(content, Files.readAllBytes(replacement.download.resolve("resume.bin")));
@@ -524,6 +548,7 @@ class TransferModuleTest {
     }
 
     private static final class FakeStore implements StateStore {
+        volatile String failNamespace;
         final Map<String, Map<String, String>> state = new ConcurrentHashMap<>();
         final Map<UUID, HistoryItem> history = new ConcurrentHashMap<>();
         @Override public Optional<String> get(String ns, String key) {
@@ -534,6 +559,7 @@ class TransferModuleTest {
                 .map(e -> new StoredEntry(e.getKey(), e.getValue())).toList();
         }
         @Override public void put(String ns, String key, String json) {
+            if (ns.equals(failNamespace)) throw new IllegalStateException("模拟写入失败");
             state.computeIfAbsent(ns, ignored -> new ConcurrentHashMap<>()).put(key, json);
         }
         @Override public void remove(String ns, String key) {

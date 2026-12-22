@@ -112,7 +112,9 @@ final class SyncServiceImpl implements SyncService {
         this.codec = requireNonNull(codec, "codec");
         this.store = requireNonNull(store, "store");
         this.pollSeconds = pollSeconds;
-        this.workers = Executors.newFixedThreadPool(WORKER_THREADS, daemonFactory("peerspace-sync"));
+        this.workers = new java.util.concurrent.ThreadPoolExecutor(WORKER_THREADS, WORKER_THREADS,
+                0L, TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(128),
+                daemonFactory("peerspace-sync"));
         this.scheduler = Executors.newSingleThreadScheduledExecutor(daemonFactory("peerspace-sync-timer"));
     }
 
@@ -160,9 +162,18 @@ final class SyncServiceImpl implements SyncService {
             Manifest manifest = await(transfers.manifest(peer, source));
             Subscription subscription = new Subscription(UUID.randomUUID(), peer.id(), resource.id(),
                     source.token(), root.toString(), manifest.rootName(), autoUpdate);
-            subscriptions.put(subscription.id, subscription);
-            saveBaselines(subscription.id, new BaselineDocument(manifest.revision(), List.of()));
-            persist(subscription);
+            synchronized (store) {
+                com.peerspace.internal.LocalRoots.check(store, codec, root, true);
+                saveBaselines(subscription.id, new BaselineDocument(manifest.revision(), List.of()));
+                try {
+                    store.put(SUBSCRIPTIONS, subscription.id.toString(), codec.encode(subscription.toRecord()));
+                } catch (RuntimeException failure) {
+                    try { store.remove(BASELINES, subscription.id.toString()); }
+                    catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                    throw failure;
+                }
+                subscriptions.put(subscription.id, subscription);
+            }
             // 首次同步是订阅的强制行为（F17），必须真的执行，不受 autoUpdate 影响。
             checkAsync(subscription.id, true);
             return subscription.id;
@@ -287,9 +298,53 @@ final class SyncServiceImpl implements SyncService {
             }
             Peer peer = found.get();
             SourceRef source = new SourceRef(SourceKind.SHARE, subscription.resourceId, subscription.token);
-            Manifest manifest = await(transfers.manifest(peer, source));
+            Manifest manifest;
+            try {
+                manifest = await(transfers.manifest(peer, source));
+                subscription.authorizationLost = false;
+            } catch (RuntimeException failure) {
+                Throwable cause = failure;
+                while (cause.getCause() != null && !(cause instanceof com.peerspace.contract.Contracts.RpcFailure)) {
+                    cause = cause.getCause();
+                }
+                if (cause instanceof com.peerspace.contract.Contracts.RpcFailure rpc
+                        && rpc.code() == com.peerspace.contract.Contracts.ErrorCode.NOT_AUTHORIZED) {
+                    subscription.authorizationLost = true;
+                    transition(subscription, SyncState.ERROR, "授权已失效，请确认发布状态后重新订阅");
+                    persist(subscription);
+                    writeHistory(subscription, peer.name(), SyncState.ERROR, 0L, 0L);
+                    return;
+                }
+                throw failure;
+            }
             if (!isActive(subscription)) {
                 return;
+            }
+            // An interrupted task can survive the app or the bounded wait below.
+            // Never start a second writer while the original task is live.
+            UUID active = subscription.activeTaskId;
+            if (active != null) {
+                TransferView previous = transfers.transfers().stream()
+                        .filter(t -> active.equals(t.id())).findFirst().orElse(null);
+                boolean sameVersion = manifest.revision().equals(subscription.remoteRevision);
+                if (previous != null && !ContractRules.terminal(previous.state())) {
+                    if (!sameVersion) {
+                        await(transfers.control(active, Control.CANCEL));
+                        if (taskStillRunning(active)) return;
+                    } else {
+                        if (previous.state() == TransferState.INTERRUPTED && (forceDownload || subscription.autoUpdate)) {
+                            await(transfers.control(active, Control.RESUME));
+                        }
+                        transition(subscription, SyncState.SYNCING, "传输中心：" + previous.state());
+                        persist(subscription);
+                        return;
+                    }
+                }
+                if (previous != null && sameVersion) {
+                    updateBaselines(subscription, manifest);
+                    if (previous.state() == TransferState.COMPLETED) subscription.lastSyncAt = System.currentTimeMillis();
+                }
+                subscription.activeTaskId = null;
             }
             SyncPlan plan = SyncPlanner.plan(manifest, Path.of(subscription.localRoot), loadBaselines(id));
             subscription.remoteRevision = plan.revision();
@@ -343,6 +398,8 @@ final class SyncServiceImpl implements SyncService {
                 writeHistory(subscription, peer.name(), SyncState.UP_TO_DATE, expectedBytes, view.networkBytes());
                 return;
             }
+            // Preserve the baseline of files already committed before a later file failed.
+            updateBaselines(subscription, manifest);
             SyncState mapped = switch (view.state()) {
                 case CONFLICT -> SyncState.CONFLICT;
                 case INTERRUPTED, PAUSED -> SyncState.OFFLINE;
@@ -353,7 +410,10 @@ final class SyncServiceImpl implements SyncService {
             persist(subscription);
             writeHistory(subscription, peer.name(), mapped, expectedBytes, view.networkBytes());
         } catch (RuntimeException e) {
-            subscription.activeTaskId = null;
+            if (subscription.activeTaskId != null && transfers.transfers().stream()
+                    .noneMatch(t -> taskId.equals(t.id()) && !ContractRules.terminal(t.state()))) {
+                subscription.activeTaskId = null;
+            }
             transition(subscription, SyncState.ERROR, messageOf(e));
             persist(subscription);
             writeHistory(subscription, peer.name(), SyncState.ERROR, expectedBytes, 0L);
@@ -457,7 +517,7 @@ final class SyncServiceImpl implements SyncService {
             } catch (RuntimeException e) {
                 throw new IllegalStateException("无法解析订阅记录 " + stored.key(), e);
             }
-            subscriptions.put(record.id(), Subscription.from(record));
+            subscriptions.putIfAbsent(record.id(), Subscription.from(record));
         }
     }
 
@@ -468,7 +528,9 @@ final class SyncServiceImpl implements SyncService {
             return;
         }
         for (Subscription subscription : List.copyOf(subscriptions.values())) {
-            if (!subscription.autoUpdate) {
+            // Manual subscriptions still detect changes. Leave the initial forced
+            // sync to checkAsync so polling cannot claim its running slot.
+            if (subscription.authorizationLost || subscription.state == SyncState.WAITING) {
                 continue;
             }
             try {
@@ -525,7 +587,7 @@ final class SyncServiceImpl implements SyncService {
                 }
             });
         } catch (RejectedExecutionException e) {
-            future.completeExceptionally(new IllegalStateException("sync 服务正在关闭", e));
+            future.completeExceptionally(new IllegalStateException("同步服务繁忙或正在关闭", e));
         }
         return future;
     }
@@ -621,6 +683,7 @@ final class SyncServiceImpl implements SyncService {
         final String localRoot;
         final String name;
 
+        volatile boolean authorizationLost;
         volatile boolean autoUpdate;
         volatile long lastSyncAt;
         volatile SyncState state = SyncState.WAITING;
@@ -646,6 +709,9 @@ final class SyncServiceImpl implements SyncService {
                     record.sourceToken(), record.localRoot(), record.name(), record.autoUpdate());
             subscription.lastSyncAt = record.lastSyncAt();
             subscription.state = record.state() == null ? SyncState.WAITING : record.state();
+            if (subscription.state == SyncState.WAITING) {
+                subscription.state = SyncState.UPDATE_AVAILABLE; // initial worker did not survive restart
+            }
             subscription.activeTaskId = record.activeTaskId();
             subscription.remoteRevision = record.remoteRevision() == null ? "" : record.remoteRevision();
             return subscription;
