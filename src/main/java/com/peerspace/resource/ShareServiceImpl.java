@@ -162,7 +162,10 @@ final class ShareServiceImpl implements ShareService {
                 var projected = new ArrayList<>(snapshot); projected.removeIf(i -> i.id().equals(id)); projected.add(info);
                 if (codec.encode(new ResourceList(projected)).getBytes(StandardCharsets.UTF_8).length > MAX_JSON_BYTES - 1024)
                     throw new IOException("共享资源列表超限");
-                store.put(RESOURCES, id.toString(), codec.encode(value));
+                synchronized (store) {
+                    com.peerspace.internal.LocalRoots.check(store, codec, path, false);
+                    store.put(RESOURCES, id.toString(), codec.encode(value));
+                }
                 resources.put(id, value); updateSnapshot();
             }
             return info;

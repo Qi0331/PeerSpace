@@ -124,10 +124,18 @@ final class TransferEngine implements TransferService {
                 manifest.entries().stream().filter(e -> e.kind() == EntryKind.FILE).mapToLong(Entry::size).sum());
             SendTask task = new SendTask(target, absolute, manifest, token);
             task.state = TransferState.WAITING_APPROVAL;
-            if (tasks.putIfAbsent(id, task) != null) throw new IllegalStateException("duplicate task");
-            persist(task);
-            saveOutgoingOffer(task, info);
-            io.execute(() -> submitOffer(task, info));
+            synchronized (tasks) {
+                if (tasks.containsKey(id)) throw new IllegalStateException("duplicate task");
+                persist(task);
+                try {
+                    saveOutgoingOffer(task, info);
+                    tasks.put(id, task);
+                    io.execute(() -> submitOffer(task, info));
+                } catch (RuntimeException failure) {
+                    discardRegistration(task, failure, OFFER_NS, TASK_NS);
+                    throw failure;
+                }
+            }
             return id;
         });
     }
@@ -160,20 +168,24 @@ final class TransferEngine implements TransferService {
             validateSpec(spec);
             if (codec.encode(spec.manifest()).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_JSON_BYTES)
                 throw new IllegalArgumentException("Manifest exceeds wire limit");
-            AbstractTransferTask existing = tasks.get(spec.id());
-            if (existing != null) {
-                if (existing instanceof ReceiveTask receive && receive.sameSpec(spec)) return spec.id();
-                throw new IllegalArgumentException("Task ID already used with different specification");
+            synchronized (tasks) {
+                AbstractTransferTask existing = tasks.get(spec.id());
+                if (existing != null) {
+                    if (existing instanceof ReceiveTask receive && receive.sameSpec(spec)) return spec.id();
+                    throw new IllegalArgumentException("Task ID already used with different specification");
+                }
+                ReceiveTask task = new ReceiveTask(spec);
+                task.state = TransferState.QUEUED;
+                persist(task);
+                tasks.put(task.id, task);
+                try {
+                    downloads.execute(task::run);
+                } catch (RuntimeException failure) {
+                    discardRegistration(task, failure, TASK_NS);
+                    throw failure;
+                }
+                return task.id;
             }
-            ReceiveTask task = new ReceiveTask(spec);
-            AbstractTransferTask previous = tasks.putIfAbsent(spec.id(), task);
-            if (previous != null) {
-                if (previous instanceof ReceiveTask receive && receive.sameSpec(spec)) return spec.id();
-                throw new IllegalArgumentException("Task ID already used");
-            }
-            persist(task);
-            queue(task);
-            return task.id;
         });
     }
 
@@ -245,6 +257,16 @@ final class TransferEngine implements TransferService {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    // Only for a new task whose worker was never accepted by its executor.
+    private void discardRegistration(AbstractTransferTask task, RuntimeException failure, String... namespaces) {
+        tasks.remove(task.id, task);
+        task.terminal.completeExceptionally(failure);
+        for (String namespace : namespaces) {
+            try { store.remove(namespace, task.id.toString()); }
+            catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+        }
     }
 
     private void persist(AbstractTransferTask task) {

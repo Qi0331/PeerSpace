@@ -167,6 +167,19 @@ class TwoInstanceSmokeTest {
             assertEquals("v1", Files.readString(localRoot.resolve("a.txt"), StandardCharsets.UTF_8));
             assertArrayEquals(sampleFile, Files.readAllBytes(localRoot.resolve("big.bin")));
 
+            final ShareService sharesA = a.shares;
+            var overlap = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                    sharesA.publish(localRoot.resolve("a.txt")).toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertTrue(overlap.getCause().getMessage().contains("重叠"));
+            Path publishedRoot = Files.createDirectory(temp.resolve("独立发布"));
+            var own = sharesA.publish(Files.writeString(publishedRoot.resolve("local.txt"), "local")).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            var reverse = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                    syncA.subscribe(peerB, subscriptionResource, publishedRoot, false)
+                            .toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertTrue(reverse.getCause().getMessage().contains("重叠"));
+            sharesA.unpublish(own.id()).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertEquals(1, syncA.subscriptions().size());
+
             byte[] changed = sampleFile((byte) 1, (byte) 9);
             Files.write(source.resolve("big.bin"), changed);
             // UP_TO_DATE becomes visible before the initial history write releases the

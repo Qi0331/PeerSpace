@@ -122,20 +122,14 @@ class SyncServiceTest {
     private void triggerUntil(UUID id, SyncState expected, java.util.function.Consumer<UUID> trigger)
             throws Exception {
         long deadline = System.currentTimeMillis() + 20_000L;
-        RuntimeException last = null;
         while (System.currentTimeMillis() < deadline) {
-            try {
-                trigger.accept(id);
-            } catch (RuntimeException failure) {
-                last = failure;
-            }
+            trigger.accept(id);
             if (stateOf(id) == expected) {
                 return;
             }
             Thread.sleep(100L);
         }
-        fail("在超时内未到达 " + expected + "，当前状态: " + stateOf(id)
-                + (last == null ? "" : "，最后一次触发异常: " + last));
+        fail("在超时内未到达 " + expected + "，当前状态: " + stateOf(id));
     }
 
     // UP_TO_DATE is visible before the initial sync finishes persisting its history.
@@ -157,11 +151,11 @@ class SyncServiceTest {
     }
 
     private void checkNow(UUID id) {
-        service.check(id).toCompletableFuture().join();
+        service.check(id).toCompletableFuture().orTimeout(15, TimeUnit.SECONDS).join();
     }
 
     private void syncNow(UUID id) {
-        service.sync(id).toCompletableFuture().join();
+        service.sync(id).toCompletableFuture().orTimeout(15, TimeUnit.SECONDS).join();
     }
 
     private static byte[] twoBlocks(byte first, byte second) {
@@ -283,6 +277,43 @@ class SyncServiceTest {
         assertTrue(store.get("sync.subscriptions", id.toString()).isEmpty(), "取消订阅必须清除关系");
         assertTrue(store.get("sync.baselines", id.toString()).isEmpty(), "取消订阅必须清除基线");
         assertTrue(Files.isRegularFile(root.resolve("a.txt")), "取消订阅必须保留已落盘文件");
+    }
+
+    @Test
+    void subscriptionRootsMustNotOverlapInEitherDirection() throws Exception {
+        boot();
+        transfers.setRemote("rev", Map.of("a.txt", "first".getBytes(UTF_8)));
+        Path root = temp.resolve("parent").resolve("child");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+        for (Path other : List.of(root, root.getParent(), root.resolve("nested"))) {
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                    service.subscribe(PEER, resource(), other, false).toCompletableFuture().get(15, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("重叠"));
+        }
+        assertEquals(1, service.subscriptions().size());
+        assertEquals(1, transfers.specs.size());
+    }
+
+    @Test
+    void restoredLiveTaskIsResumedWithoutStartingAnotherWriter() throws Exception {
+        boot();
+        UUID id = UUID.randomUUID(), task = UUID.randomUUID();
+        Path root = temp.resolve("恢复");
+        var record = new SubscriptionRecord(id, PEER_ID, RESOURCE_ID, "local-test", root.toString(),
+                "资料", false, 0L, SyncState.SYNCING, task, "rev");
+        store.put("sync.subscriptions", id.toString(), new GsonCodec().encode(record));
+        transfers.setRemote("rev", Map.of("a.txt", "data".getBytes(UTF_8)));
+        transfers.restored = new TransferView(task, TransferKind.SUBSCRIPTION, Direction.RECEIVE,
+                PEER_ID, "资料", TransferState.INTERRUPTED, 0L, 4L, 0L, 0L, "");
+        service.start();
+        checkNow(id);
+        assertTrue(transfers.controls.isEmpty());
+        syncNow(id);
+        assertEquals(List.of(Control.RESUME), transfers.controls);
+        assertTrue(transfers.specs.isEmpty());
+        assertEquals(task, new GsonCodec().decode(store.get("sync.subscriptions", id.toString()).orElseThrow(),
+                SubscriptionRecord.class).activeTaskId());
     }
 
     @Test
@@ -627,6 +658,7 @@ class SyncServiceTest {
         private volatile CountDownLatch gateRelease;
         private volatile Manifest manifest = new Manifest(RESOURCE_ID, "资料", true, "rev-0", List.of());
         private volatile boolean failControl;
+        private volatile TransferView restored;
         private volatile Map<String, byte[]> content = Map.of();
 
         void gate(CountDownLatch entered, CountDownLatch release) {
@@ -708,6 +740,7 @@ class SyncServiceTest {
 
         @Override
         public List<TransferView> transfers() {
+            if (restored != null) return List.of(restored);
             if (!failControl || specs.isEmpty()) return List.of();
             DownloadSpec last = specs.getLast();
             return List.of(new TransferView(last.id(), TransferKind.SUBSCRIPTION, Direction.RECEIVE, PEER_ID,
