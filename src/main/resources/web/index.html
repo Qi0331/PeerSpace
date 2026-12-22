@@ -2,54 +2,326 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-peerspace'; base-uri 'none'; form-action 'none'">
 <style>/*CSS*/</style>
 </head>
 <body>
-<header><div class="bar">
-<strong class="brand"><i class="mark"></i>PeerSpace</strong>
-<nav id="nav"></nav>
-<button class="self" id="self" data-act="settingsPage">本机</button>
-</div></header>
-<main>
-<div class="line heading"><h1 id="title">快速互传</h1><div id="tools"></div></div>
-<section id="quick" class="columns">
-<article class="near">
-<div class="line"><h2>附近设备</h2><button data-act="connectDialog" class="link">手动连接</button></div>
-<div id="peers"></div>
-</article>
-<article class="compose">
-<div class="switch"><button id="fileMode" class="active" data-act="filesMode">文件</button><button id="textMode" data-act="textMode">文本</button></div>
-<div id="fileArea">
-<div id="sources"></div>
-<div class="pick"><button data-act="files">选择文件</button><button data-act="folder">选择文件夹</button></div>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand-head">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 30 30" width="28" height="28" fill="none">
+          <defs>
+            <linearGradient id="psGrad" x1="2" y1="2" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#3B82F6"/>
+              <stop offset="100%" stop-color="#1D4ED8"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="26" height="26" rx="8" fill="url(#psGrad)"/>
+          <circle cx="15" cy="15" r="8.2" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1.3"/>
+          <circle cx="15" cy="15" r="4.6" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.4"/>
+          <circle cx="15" cy="15" r="2.2" fill="#FFFFFF"/>
+          <circle cx="20.8" cy="10.2" r="1.7" fill="#BFDBFE"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <strong>PeerSpace</strong>
+        <span class="brand-pill">LAN</span>
+      </div>
+    </div>
+
+    <nav class="nav-groups" id="nav" aria-label="主导航"></nav>
+
+    <div class="sidebar-foot">
+      <button class="self-card" id="selfCard" data-act="settingsPage" title="打开本机设置">
+        <span class="self-avatar" aria-hidden="true">
+          <span class="status-dot online pulse"></span>
+        </span>
+        <span class="self-info">
+          <strong id="self">本机</strong>
+          <small id="selfId" class="mono">在线</small>
+        </span>
+        <span class="self-arrow" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
+        </span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="title">快速互传</h1>
+        <span id="subtitle" class="subtitle-pill">正在发现局域网设备…</span>
+      </div>
+      <div class="topbar-actions" id="topActions"></div>
+    </header>
+
+    <main class="content" id="content">
+      <!-- 1. 快速互传 -->
+      <section id="quick" class="page page-quick">
+        <div class="quick-grid">
+          <article class="panel peers-panel">
+            <div class="panel-head">
+              <div class="panel-head-left">
+                <span class="live-beacon" aria-hidden="true"><span class="status-dot online pulse"></span></span>
+                <h2>附近设备</h2>
+                <span class="count-pill" id="peerCount">0</span>
+              </div>
+              <div class="panel-head-right">
+                <button class="btn btn-ghost btn-sm" id="selectAllBtn" data-act="toggleSelectAll" hidden>全选</button>
+              </div>
+            </div>
+            <div class="panel-body scroll-area" id="peers"></div>
+          </article>
+
+          <article class="panel compose-panel">
+            <div class="panel-head">
+              <div class="segmented" role="tablist" aria-label="发送类型">
+                <button id="fileMode" class="seg-btn active" data-act="filesMode" role="tab">文件 / 文件夹</button>
+                <button id="textMode" class="seg-btn" data-act="textMode" role="tab">纯文本</button>
+              </div>
+              <div class="panel-head-right">
+                <span class="meter mono" id="textMeter" hidden>0 B / 64 KB</span>
+                <button class="btn btn-ghost btn-sm danger-text" id="clearFilesBtn" data-act="clearFiles" hidden>清空队列</button>
+              </div>
+            </div>
+
+            <div id="fileArea" class="compose-body">
+              <div id="sources" class="sources-wrap scroll-area"></div>
+              <div id="fileToolbar" class="file-toolbar" hidden>
+                <button class="btn btn-soft btn-sm" data-act="files">添加文件</button>
+                <button class="btn btn-soft btn-sm" data-act="folder">添加文件夹</button>
+                <span class="hint-inline">继续拖入即可追加</span>
+              </div>
+            </div>
+
+            <div id="textAreaWrap" class="compose-body text-wrap" hidden>
+              <textarea id="message" placeholder="输入或粘贴文本、链接、代码片段…&#10;&#10;Ctrl + Enter 快速发送 · 单条上限 64 KiB"></textarea>
+            </div>
+
+            <div class="compose-foot">
+              <div class="foot-summary">
+                <span id="summary">请先在左侧选择接收设备</span>
+              </div>
+              <button id="send" class="btn btn-primary btn-send" data-act="send" disabled>发送文件</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 2. 传输中心 -->
+      <section id="transfer" class="page" hidden>
+        <div class="section-bar">
+          <div class="filter-pills" id="taskFilters">
+            <button class="pill active" data-act="taskFilter" data-id="ALL">全部 <span class="pill-num" id="tf-ALL">0</span></button>
+            <button class="pill" data-act="taskFilter" data-id="ACTIVE">进行中 <span class="pill-num" id="tf-ACTIVE">0</span></button>
+            <button class="pill" data-act="taskFilter" data-id="DONE">已完成 <span class="pill-num" id="tf-DONE">0</span></button>
+            <button class="pill" data-act="taskFilter" data-id="ISSUE">异常与取消 <span class="pill-num" id="tf-ISSUE">0</span></button>
+          </div>
+          <div class="kpi-strip" id="transferKpi"></div>
+        </div>
+        <div class="card-stack" id="tasks"></div>
+      </section>
+
+      <!-- 3. 共享资源 -->
+      <section id="resource" class="page" hidden>
+        <div class="section-bar">
+          <div class="segmented" role="tablist">
+            <button id="browseTab" class="seg-btn active" data-act="browseTab" role="tab">附近的共享</button>
+            <button id="mineTab" class="seg-btn" data-act="mineTab" role="tab">我的发布</button>
+          </div>
+          <div class="section-bar-right" id="resourceBarRight"></div>
+        </div>
+
+        <div id="nearby" class="subpage">
+          <div class="panel toolbar-card">
+            <div class="owner-picker">
+              <label class="field-inline" for="owners">目标设备</label>
+              <select id="owners" class="select-control"></select>
+              <button class="btn btn-primary btn-sm" id="browseBtn" data-act="browse">浏览共享</button>
+            </div>
+            <div class="peer-chips" id="ownerChips"></div>
+          </div>
+          <div class="card-stack" id="remoteList"></div>
+        </div>
+
+        <div id="mine" class="subpage" hidden>
+          <div class="info-banner">
+            <span class="info-banner-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 5h.01"/></svg>
+            </span>
+            <span>仅元数据对局域网设备可见；内容下载、预览与订阅均需你逐次确认授权。</span>
+            <div class="info-banner-actions">
+              <button class="btn btn-primary btn-sm" data-act="publish">发布文件</button>
+              <button class="btn btn-soft btn-sm" data-act="publishFolder">发布文件夹</button>
+            </div>
+          </div>
+          <div class="card-stack" id="publications"></div>
+        </div>
+      </section>
+
+      <!-- 4. 我的订阅 -->
+      <section id="sync" class="page" hidden>
+        <div class="card-stack" id="subscriptions"></div>
+      </section>
+
+      <!-- 5. 历史记录 -->
+      <section id="history" class="page" hidden>
+        <div class="panel toolbar-card history-toolbar">
+          <div class="search-group">
+            <div class="search-box">
+              <span class="search-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.6 10.6L14 14"/></svg>
+              </span>
+              <input id="query" type="search" placeholder="搜索文件名、设备名称或文本内容…">
+              <button id="clearSearch" class="icon-clear" data-act="clearSearch" title="清空搜索" hidden>×</button>
+            </div>
+            <button class="btn btn-primary btn-sm" data-act="search">搜索</button>
+          </div>
+          <div class="history-toolbar-right">
+            <div class="filter-pills compact" id="historyFilters">
+              <button class="pill active" data-act="historyFilter" data-id="ALL">全部</button>
+              <button class="pill" data-act="historyFilter" data-id="FILE">文件</button>
+              <button class="pill" data-act="historyFilter" data-id="TEXT">文本</button>
+              <button class="pill" data-act="historyFilter" data-id="SYNC">同步</button>
+            </div>
+            <div class="pager">
+              <button class="btn btn-ghost btn-sm" id="prev" data-act="prev" disabled>上一页</button>
+              <span class="pager-num">第 <span class="mono" id="number">1</span> 页</span>
+              <button class="btn btn-ghost btn-sm" id="next" data-act="next" disabled>下一页</button>
+            </div>
+          </div>
+        </div>
+        <div class="card-stack" id="records"></div>
+      </section>
+
+      <!-- 6. 设置 -->
+      <section id="settings" class="page" hidden>
+        <div class="settings-wrap">
+          <div class="panel settings-group">
+            <div class="group-head">
+              <h3>设备标识</h3>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <label for="name">设备名称</label>
+                <small>在附近设备列表和审批请求中显示</small>
+              </div>
+              <div class="setting-control">
+                <input id="name" class="input-control" required placeholder="输入设备名称">
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <span>设备唯一 ID</span>
+                <small>首次启动持久生成，不随 IP 变化</small>
+              </div>
+              <div class="setting-control">
+                <code class="id-badge mono" id="settingsLocalId">—</code>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel settings-group">
+            <div class="group-head">
+              <h3>传输与存储</h3>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <label for="path">默认下载目录</label>
+                <small>快速互传与共享资源下载的默认落盘位置</small>
+              </div>
+              <div class="setting-control path-control">
+                <input id="path" class="input-control mono">
+                <button class="btn btn-soft btn-sm" data-act="directory">选择目录…</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <span>同时下载任务数</span>
+                <small>并发传输任务上限（1–4，默认 2）</small>
+              </div>
+              <div class="setting-control">
+                <div class="segmented count-seg" id="countSeg">
+                  <button class="seg-btn" data-act="setCount" data-id="1">1</button>
+                  <button class="seg-btn" data-act="setCount" data-id="2">2</button>
+                  <button class="seg-btn" data-act="setCount" data-id="3">3</button>
+                  <button class="seg-btn" data-act="setCount" data-id="4">4</button>
+                </div>
+                <input type="hidden" id="count" value="2">
+              </div>
+            </div>
+          </div>
+
+          <div class="panel settings-group">
+            <div class="group-head">
+              <h3>同步偏好</h3>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <label for="auto">新订阅默认自动同步</label>
+                <small>开启后，检测到远端目录变化时自动拉取增量更新</small>
+              </div>
+              <div class="setting-control align-right">
+                <label class="switch-toggle">
+                  <input type="checkbox" id="auto">
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-footer">
+            <span class="dirty-hint" id="dirtyHint" hidden>有未保存的修改</span>
+            <div class="settings-footer-actions">
+              <button class="btn btn-ghost" id="resetSettings" data-act="resetSettings" disabled>还原</button>
+              <button class="btn btn-primary" id="saveSettings" data-act="save">保存设置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 </div>
-<textarea id="message" placeholder="输入或粘贴文本、链接、代码…" hidden></textarea>
-<div class="line foot"><span id="summary"></span><button id="send" class="primary" data-act="send">发送文件</button></div>
-</article>
-</section>
-<section id="transfer" hidden><article id="tasks"></article></section>
-<section id="resource" hidden>
-<article>
-<div class="line"><div class="switch"><button id="browseTab" class="active" data-act="browseTab">附近的共享</button><button id="mineTab" data-act="mineTab">我的发布</button></div>
-<button data-act="local">本地预览</button></div>
-<div id="nearby"><div class="controls"><select id="owners"></select><button data-act="browse" class="primary">浏览共享</button></div><div id="remoteList"></div></div>
-<div id="mine" hidden><div class="controls"><button data-act="publish" class="primary">发布文件</button><button data-act="publishFolder">发布文件夹</button></div><div id="publications"></div></div>
-</article></section>
-<section id="sync" hidden><article id="subscriptions"></article></section>
-<section id="history" hidden><article>
-<div class="line"><div class="controls"><input id="query" type="search" placeholder="搜索文件名、设备或文本"><button class="primary" data-act="search">搜索</button></div>
-<div class="controls"><button id="prev" data-act="prev">上一页</button><span id="number"></span><button id="next" data-act="next">下一页</button></div></div>
-<div id="records"></div></article></section>
-<section id="settings" hidden><article>
-<label>设备名称<input id="name" required></label>
-<label>默认下载目录<span class="controls"><input id="path"><button data-act="directory">选取…</button></span></label>
-<label>同时下载任务数<select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
-<label>新订阅默认自动同步<input type="checkbox" id="auto"></label>
-<div class="controls end"><button class="primary" data-act="save">保存设置</button></div>
-</article></section>
-</main>
-<div id="shade" hidden><article role="dialog" aria-modal="true"><div class="line"><h2 id="dialogTitle"></h2><button data-act="close" aria-label="关闭">×</button></div><div id="dialog"></div></article></div>
-<div id="toast" role="status" hidden></div>
+
+<!-- 全局拖拽高亮遮罩 -->
+<div id="dragOverlay" class="drag-overlay" hidden>
+  <div class="drag-frame">
+    <div class="drag-card">
+      <div class="drag-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4m0 0l-4 4m4-4l4 4"/><path d="M4 15v2a3 3 0 003 3h10a3 3 0 003-3v-2"/></svg>
+      </div>
+      <strong>松开鼠标添加到快速互传</strong>
+      <p>支持同时拖入多个文件或整个文件夹</p>
+    </div>
+  </div>
+</div>
+
+<!-- QuickLook / 通用弹窗遮罩 -->
+<div id="shade" class="modal-backdrop" hidden>
+  <article id="modalBox" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title-wrap">
+        <h2 id="dialogTitle"></h2>
+        <span id="dialogSub" class="modal-sub" hidden></span>
+      </div>
+      <div id="dialogHeadActions" class="modal-head-actions"></div>
+      <button class="modal-close" data-act="close" aria-label="关闭">×</button>
+    </div>
+    <div id="dialog" class="modal-body"></div>
+  </article>
+</div>
+
+<!-- 通知提示 -->
+<div id="toast" class="toast" role="status" hidden>
+  <span id="toastIcon" class="toast-icon" aria-hidden="true"></span>
+  <span id="toastText" class="toast-text"></span>
+  <button id="toastAction" class="toast-action" hidden></button>
+  <button class="toast-close" data-act="dismissToast" aria-label="关闭提示">×</button>
+</div>
+
 <script nonce="peerspace">/*JS*/</script>
-</body></html>
+</body>
+</html>

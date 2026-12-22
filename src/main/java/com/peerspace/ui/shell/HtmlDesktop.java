@@ -79,11 +79,16 @@ public final class HtmlDesktop implements AutoCloseable {
                 }
             }
         });
+        view.addEventFilter(DragEvent.DRAG_ENTERED, event -> {
+            if (ready && event.getDragboard().hasFiles()) emit("drag", true);
+        });
+        view.addEventFilter(DragEvent.DRAG_EXITED, event -> emit("drag", false));
         view.addEventFilter(DragEvent.DRAG_OVER, event -> {
             if (event.getDragboard().hasFiles()) event.acceptTransferModes(TransferMode.COPY);
             event.consume();
         });
         view.addEventFilter(DragEvent.DRAG_DROPPED, event -> {
+            emit("drag", false);
             boolean accepted = ready && event.getDragboard().hasFiles();
             if (accepted) {
                 addFiles(event.getDragboard().getFiles());
@@ -119,8 +124,19 @@ public final class HtmlDesktop implements AutoCloseable {
             Path path = file.toPath().toAbsolutePath().normalize();
             if (!files.containsValue(path)) files.put(UUID.randomUUID(), path);
         }
-        emit("files", files.entrySet().stream().map(e -> Map.of("id", e.getKey(),
-                "name", e.getValue().getFileName() == null ? e.getValue().toString() : e.getValue().getFileName().toString())).toList());
+        emit("files", files.entrySet().stream().map(e -> {
+            Path p = e.getValue();
+            boolean dir = java.nio.file.Files.isDirectory(p);
+            long size = 0;
+            if (!dir) {
+                try { size = java.nio.file.Files.size(p); } catch (IOException ignored) {}
+            }
+            return Map.of(
+                    "id", e.getKey(),
+                    "name", p.getFileName() == null ? p.toString() : p.getFileName().toString(),
+                    "directory", dir,
+                    "size", size);
+        }).toList());
     }
 
     private Peer peer(String id) {
@@ -177,8 +193,9 @@ public final class HtmlDesktop implements AutoCloseable {
         var sync = context.sync();
         var shares = context.shares();
         return switch (action) {
-            case "state" -> done(Map.of("peers", devices.peers(), "settings", devices.settings(),
-                    "tasks", transfers.transfers(), "subscriptions", sync.subscriptions(), "mine", shares.localResources()));
+            case "state" -> done(Map.of("localId", devices.localId().toString(), "peers", devices.peers(),
+                    "settings", devices.settings(), "tasks", transfers.transfers(),
+                    "subscriptions", sync.subscriptions(), "mine", shares.localResources()));
             case "connect" -> devices.connect(args.get("host").getAsString(), args.get("port").getAsInt());
             case "files" -> {
                 addFiles(new FileChooser().showOpenMultipleDialog(stage));
@@ -191,6 +208,11 @@ public final class HtmlDesktop implements AutoCloseable {
             }
             case "remove" -> {
                 files.remove(UUID.fromString(id));
+                addFiles(null);
+                yield done(null);
+            }
+            case "clearFiles" -> {
+                files.clear();
                 addFiles(null);
                 yield done(null);
             }
