@@ -468,7 +468,9 @@ final class SyncServiceImpl implements SyncService {
             return;
         }
         for (Subscription subscription : List.copyOf(subscriptions.values())) {
-            if (!subscription.autoUpdate) {
+            // Manual subscriptions still detect changes. Leave the initial forced
+            // sync to checkAsync so polling cannot claim its running slot.
+            if (subscription.state == SyncState.WAITING) {
                 continue;
             }
             try {

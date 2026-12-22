@@ -155,8 +155,8 @@ class TwoInstanceSmokeTest {
             Path source = temp.resolve("订阅源");
             Files.createDirectories(source);
             Files.writeString(source.resolve("a.txt"), "v1", StandardCharsets.UTF_8);
-            byte[] twoBlocks = twoBlocks((byte) 1, (byte) 2);
-            Files.write(source.resolve("big.bin"), twoBlocks);
+            byte[] sampleFile = sampleFile((byte) 1, (byte) 2);
+            Files.write(source.resolve("big.bin"), sampleFile);
             ResourceInfo subscriptionResource = b.shares.publish(source).toCompletableFuture().get(120, TimeUnit.SECONDS);
             Path localRoot = temp.resolve("订阅副本");
             final SyncService syncA = a.sync;
@@ -165,13 +165,13 @@ class TwoInstanceSmokeTest {
             await(() -> stateOf(syncA, subscriptionId) == SyncState.UP_TO_DATE, 60,
                     "首次订阅同步未完成: " + a.sync.subscriptions());
             assertEquals("v1", Files.readString(localRoot.resolve("a.txt"), StandardCharsets.UTF_8));
-            assertArrayEquals(twoBlocks, Files.readAllBytes(localRoot.resolve("big.bin")));
+            assertArrayEquals(sampleFile, Files.readAllBytes(localRoot.resolve("big.bin")));
 
-            byte[] changed = twoBlocks((byte) 1, (byte) 9);
+            byte[] changed = sampleFile((byte) 1, (byte) 9);
             Files.write(source.resolve("big.bin"), changed);
             // UP_TO_DATE becomes visible before the initial history write releases the
             // per-subscription guard. A check during that window is coalesced, and
-            // manual subscriptions have no timer to issue the missing check for us.
+            // retry explicitly here to exercise the manual action before the next poll.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             do {
                 syncA.check(subscriptionId).toCompletableFuture().get(60, TimeUnit.SECONDS);
@@ -180,7 +180,7 @@ class TwoInstanceSmokeTest {
             } while (System.nanoTime() < deadline);
             assertEquals(SyncState.UPDATE_AVAILABLE, stateOf(syncA, subscriptionId),
                     () -> "手动检查必须只标记更新: " + syncA.subscriptions());
-            assertArrayEquals(twoBlocks, Files.readAllBytes(localRoot.resolve("big.bin")),
+            assertArrayEquals(sampleFile, Files.readAllBytes(localRoot.resolve("big.bin")),
                     "手动检查不能提前下载新内容");
             a.sync.sync(subscriptionId).toCompletableFuture().get(90, TimeUnit.SECONDS);
             await(() -> stateOf(syncA, subscriptionId) == SyncState.UP_TO_DATE, 30,
@@ -190,7 +190,7 @@ class TwoInstanceSmokeTest {
                     .filter(v -> v.kind() == TransferKind.SUBSCRIPTION && v.state() == TransferState.COMPLETED)
                     .min(java.util.Comparator.comparingLong(TransferView::networkBytes)).orElse(null);
             assertNotNull(incremental);
-            assertTrue(incremental.networkBytes() <= BLOCK_BYTES + 64 * 1024L,
+            assertEquals((long) BLOCK_BYTES, incremental.networkBytes(),
                     "只应传输变化的块，实际 " + incremental.networkBytes());
 
             // local edit + remote edit -> conflict, local copy preserved and not downloaded
@@ -329,10 +329,10 @@ class TwoInstanceSmokeTest {
         await(() -> store.searchHistory("", 200, 0).stream()
                 .anyMatch(h -> h.kind() == kind && state.equals(h.state())), 20, message);
     }
-    private static byte[] twoBlocks(byte first, byte second) {
-        byte[] data = new byte[2 * BLOCK_BYTES];
+    private static byte[] sampleFile(byte first, byte second) {
+        byte[] data = new byte[16 * BLOCK_BYTES];
         java.util.Arrays.fill(data, 0, BLOCK_BYTES, first);
-        java.util.Arrays.fill(data, BLOCK_BYTES, data.length, second);
+        java.util.Arrays.fill(data, BLOCK_BYTES, 2 * BLOCK_BYTES, second);
         return data;
     }
 }

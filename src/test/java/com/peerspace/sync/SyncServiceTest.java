@@ -468,6 +468,29 @@ class SyncServiceTest {
     }
 
     @Test
+    void manualPollingDetectsChangesAndReconnectsWithoutWriting() throws Exception {
+        store = PersistenceModule.open(temp.resolve("db").resolve("peerspace.db"));
+        devices = new FakeDevices();
+        transfers = new FakeTransfers();
+        shares = new FakeShares();
+        service = new SyncServiceImpl(devices, transfers, shares, new GsonCodec(), store, 1L);
+        transfers.setRemote("rev-1", Map.of("a.txt", "v1".getBytes(UTF_8)));
+        Path root = temp.resolve("手动订阅");
+        UUID id = service.subscribe(PEER, resource(), root, false).toCompletableFuture().get(15, TimeUnit.SECONDS);
+        awaitState(id, SyncState.UP_TO_DATE);
+        devices.peer = null;
+        service.start();
+        awaitState(id, SyncState.OFFLINE);
+        transfers.setRemote("rev-2", Map.of("a.txt", "v2".getBytes(UTF_8)));
+        devices.peer = PEER;
+        awaitState(id, SyncState.UPDATE_AVAILABLE);
+        assertEquals(1, transfers.specs.size());
+        assertEquals("v1", Files.readString(root.resolve("a.txt")));
+        triggerUntil(id, SyncState.UP_TO_DATE, this::syncNow);
+        assertEquals("v2", Files.readString(root.resolve("a.txt")));
+    }
+
+    @Test
     void autoCheckDetectsRemoteChangeAndSyncsWithoutUserAction() throws Exception {
         store = PersistenceModule.open(temp.resolve("db").resolve("peerspace.db"));
         devices = new FakeDevices();
