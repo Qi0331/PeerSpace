@@ -997,6 +997,8 @@ button, input, textarea, select {
 .entity-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-hover); }
 .entity-card.state-conflict { border-color: var(--warn-border); }
 .entity-card.state-error { border-color: var(--danger-border); }
+.entity-card.state-cancelled { opacity: 0.72; background: #FAFBFD; }
+.entity-card.state-cancelled .entity-title { text-decoration: line-through; color: var(--text-muted); }
 
 .entity-top {
   display: flex;

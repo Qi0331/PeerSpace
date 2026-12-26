@@ -350,13 +350,29 @@ final class SyncServiceImpl implements SyncService {
             subscription.remoteRevision = plan.revision();
 
             if (!plan.conflicts().isEmpty()) {
+                String signature = conflictSignature(plan);
+                SyncConflict first = plan.conflicts().get(0);
+                String filesHint = plan.conflicts().size() == 1
+                        ? first.path()
+                        : first.path() + " 等 " + plan.conflicts().size() + " 个文件";
                 transition(subscription, SyncState.CONFLICT,
-                        plan.conflicts().size() + " 个文件冲突，已保留本地副本：" + plan.conflicts().get(0).detail());
+                        "冲突文件（" + filesHint + "），已保留本地副本：" + first.detail());
                 persist(subscription);
-                writeHistory(subscription, peer.name(), SyncState.CONFLICT, 0L, 0L);
+                UUID historyId;
+                if (signature.equals(subscription.lastConflictSignature)
+                        && subscription.lastConflictHistoryId != null) {
+                    historyId = subscription.lastConflictHistoryId;
+                } else {
+                    historyId = UUID.randomUUID();
+                    subscription.lastConflictSignature = signature;
+                    subscription.lastConflictHistoryId = historyId;
+                }
+                writeHistory(historyId, subscription, peer.name(), SyncState.CONFLICT, 0L, 0L);
                 return;
             }
             if (!plan.hasWork()) {
+                subscription.lastConflictSignature = "";
+                subscription.lastConflictHistoryId = null;
                 updateBaselines(subscription, manifest);
                 transition(subscription, plan.state(), deletionHint(plan));
                 persist(subscription);
@@ -391,6 +407,8 @@ final class SyncServiceImpl implements SyncService {
                 return;
             }
             if (view.state() == TransferState.COMPLETED) {
+                subscription.lastConflictSignature = "";
+                subscription.lastConflictHistoryId = null;
                 updateBaselines(subscription, manifest);
                 subscription.lastSyncAt = System.currentTimeMillis();
                 transition(subscription, SyncState.UP_TO_DATE, deletionHint(plan));
@@ -493,12 +511,25 @@ final class SyncServiceImpl implements SyncService {
         store.put(SUBSCRIPTIONS, subscription.id.toString(), codec.encode(subscription.toRecord()));
     }
 
+    private static String conflictSignature(SyncPlan plan) {
+        StringBuilder sb = new StringBuilder(plan.revision() == null ? "" : plan.revision());
+        for (SyncConflict c : plan.conflicts()) {
+            sb.append('|').append(c.path()).append(':').append(c.reason());
+        }
+        return sb.toString();
+    }
+
     private void writeHistory(Subscription subscription, String peerName, SyncState state, long totalBytes,
             long networkBytes) {
+        writeHistory(UUID.randomUUID(), subscription, peerName, state, totalBytes, networkBytes);
+    }
+
+    private void writeHistory(UUID historyId, Subscription subscription, String peerName, SyncState state,
+            long totalBytes, long networkBytes) {
         if (!isActive(subscription)) {
             return; // 订阅已取消，这一轮结果不再记入历史
         }
-        store.upsertHistory(new HistoryItem(UUID.randomUUID(), HistoryKind.SYNC, Direction.RECEIVE,
+        store.upsertHistory(new HistoryItem(historyId, HistoryKind.SYNC, Direction.RECEIVE,
                 subscription.peerId, peerName == null || peerName.isBlank() ? "未知设备" : peerName,
                 subscription.name, state.name(), System.currentTimeMillis(), totalBytes, networkBytes, null,
                 subscription.localRoot));
@@ -690,6 +721,8 @@ final class SyncServiceImpl implements SyncService {
         volatile UUID activeTaskId;
         volatile String remoteRevision = "";
         volatile String message = "";
+        volatile String lastConflictSignature = "";
+        volatile UUID lastConflictHistoryId;
         /** 取消订阅已开始：禁止一切新的持久写入，避免把记录写回。 */
         volatile boolean detached;
 

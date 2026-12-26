@@ -245,7 +245,20 @@ class SyncServiceTest {
         triggerUntil(id, SyncState.CONFLICT, this::checkNow);
         assertEquals(1, transfers.specs.size(), "冲突文件不得进入下载");
         assertEquals("我的本地修改", Files.readString(root.resolve("note.txt"), UTF_8));
-        assertTrue(store.searchHistory("", 200, 0).stream().anyMatch(h -> "CONFLICT".equals(h.state())));
+        assertTrue(service.subscriptions().get(0).message().contains("note.txt"), "冲突提示应包含具体文件名");
+        long firstCount = store.searchHistory("", 200, 0).stream().filter(h -> "CONFLICT".equals(h.state())).count();
+        assertEquals(1, firstCount);
+        // 连续重复检查同一版本、同一冲突文件时，应合并更新原记录而不是重复刷屏历史。
+        checkNow(id);
+        checkNow(id);
+        assertEquals(1, store.searchHistory("", 200, 0).stream().filter(h -> "CONFLICT".equals(h.state())).count());
+        // 冲突解除后若再次发生冲突，应记录新的历史条目。
+        Files.delete(root.resolve("note.txt"));
+        triggerUntil(id, SyncState.UP_TO_DATE, this::syncNow);
+        Files.writeString(root.resolve("note.txt"), "二次本地修改", UTF_8);
+        transfers.setRemote("rev-3", Map.of("note.txt", "v3".getBytes(UTF_8)));
+        triggerUntil(id, SyncState.CONFLICT, this::checkNow);
+        assertEquals(2, store.searchHistory("", 200, 0).stream().filter(h -> "CONFLICT".equals(h.state())).count());
     }
 
     @Test

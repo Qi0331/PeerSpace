@@ -139,6 +139,7 @@ let settingsDirty = false;
 let previewFileIndex = 0;
 let previewWrap = false;
 let previewActualSize = false;
+let pendingNavTarget = null;
 
 const escapeText = value => String(value ?? "")
   .replaceAll("&", "&amp;")
@@ -394,7 +395,7 @@ function renderTopActions() {
   if (page === "quick") {
     box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="connectDialog">${ICONS.plus}手动连接</button>`;
   } else if (page === "resource") {
-    box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="local">${ICONS.eye}本地预览</button>`;
+    box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="local" title="仅在本机检查文件预览，不会发布或上传">${ICONS.eye}本地预览</button>`;
   } else if (page === "sync") {
     const subs = snapshot?.subscriptions || [];
     box.innerHTML = subs.length
@@ -407,8 +408,22 @@ function renderTopActions() {
   }
 }
 
-function openPage(next) {
+function openPage(next, force = false) {
   if (!pages[next]) return;
+  if (!force && page === "settings" && next !== "settings" && settingsDirty) {
+    pendingNavTarget = next;
+    dialog(
+      "设置尚未保存",
+      `<p style="margin:0;color:var(--text-secondary);line-height:1.6">当前修改尚未保存，离开后修改将不会生效。是否立即保存？</p>
+       <div class="modal-foot">
+         <button class="btn btn-ghost" data-act="close">继续编辑</button>
+         <button class="btn btn-soft" data-act="discardLeave">不保存离开</button>
+         <button class="btn btn-primary" data-act="saveAndLeave">保存并离开</button>
+       </div>`,
+      { size: "sm" }
+    );
+    return;
+  }
   previewVersion++;
   page = next;
   for (const key in pages) {
@@ -490,7 +505,13 @@ function renderTasks(tasks, peers) {
        <span class="kpi-chip live">总速率 <strong class="mono">${bytes(totalSpeed)}/s</strong></span>`
     : `<span class="kpi-chip">共 <strong class="mono">${tasks.length}</strong> 项任务</span>`;
 
-  const visible = taskFilter === "ALL" ? tasks : tasks.filter(t => taskBucket(t.state) === taskFilter);
+  const PRIORITY = { RUNNING: 0, VERIFYING: 1, QUEUED: 2, WAITING_APPROVAL: 3, PAUSED: 4, INTERRUPTED: 5, COMPLETED: 6, CONFLICT: 7, FAILED: 8, REJECTED: 9, CANCELLED: 10 };
+  const sorted = tasks.map((t, idx) => ({ t, idx })).sort((a, b) => {
+    const pa = PRIORITY[a.t.state] ?? 99;
+    const pb = PRIORITY[b.t.state] ?? 99;
+    return pa !== pb ? pa - pb : a.idx - b.idx;
+  }).map(x => x.t);
+  const visible = taskFilter === "ALL" ? sorted : sorted.filter(t => taskBucket(t.state) === taskFilter);
 
   if (!tasks.length) {
     return emptyHtml(ICONS.transfer, "暂无传输任务", "发送文件、下载共享资源或触发文件夹同步后，进度会实时显示在这里。",
@@ -531,11 +552,31 @@ function renderTasks(tasks, peers) {
     const savedBadge = savedPct > 0
       ? `<span class="badge badge-ok">块复用节省 ${savedPct}% 流量</span>`
       : "";
+    const verifiedBadge = (!isSend && t.state === "COMPLETED")
+      ? '<span class="badge badge-ok">SHA-256 校验通过</span>'
+      : "";
 
+    const isCancelled = t.state === "CANCELLED";
     const noteTone = t.state === "CONFLICT" ? "warn" : (t.state === "FAILED" || t.state === "REJECTED" ? "danger" : "");
-    const speedPart = (t.state === "RUNNING" || t.bytesPerSecond > 0) ? `<span>速率 <b class="mono">${bytes(t.bytesPerSecond)}/s</b></span>` : "";
+    const speedPart = t.state === "RUNNING" ? `<span>速率 <b class="mono">${bytes(t.bytesPerSecond)}/s</b></span>` : "";
+    const cardStateCls = isCancelled ? "state-cancelled" : (t.state === "CONFLICT" ? "state-conflict" : (t.state === "FAILED" ? "state-error" : ""));
 
-    return `<div class="entity-card ${t.state === "CONFLICT" ? "state-conflict" : t.state === "FAILED" ? "state-error" : ""}">
+    const progressHtml = isCancelled
+      ? `<div class="progress-block"><div class="progress-head"><span class="mono">已传 ${bytes(t.doneBytes)} / ${bytes(t.totalBytes)}</span><span class="mono">已取消</span></div></div>`
+      : `<div class="progress-block">
+          <div class="progress-head">
+            <div class="progress-stats">
+              <span class="mono">${bytes(t.doneBytes)} / ${bytes(t.totalBytes)}</span>
+              ${speedPart}
+            </div>
+            <strong class="mono">${pctText}</strong>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill ${fillTone}" style="width:${pct.toFixed(1)}%"></div>
+          </div>
+        </div>`;
+
+    return `<div class="entity-card ${cardStateCls}">
       <div class="entity-top">
         <div class="entity-main">
           ${fpTile(fp)}
@@ -546,6 +587,7 @@ function renderTasks(tasks, peers) {
               <span class="dir-chip ${isSend ? "send" : "recv"}">${isSend ? ICONS.arrowUp : ICONS.arrowDown}${isSend ? "发送" : "接收"}</span>
               <span class="tag">${escapeText(kindLabel)}</span>
               ${stateBadge(t.state)}
+              ${verifiedBadge}
               ${savedBadge}
             </div>
             <div class="entity-meta">
@@ -557,18 +599,7 @@ function renderTasks(tasks, peers) {
         <div class="entity-actions">${actions}</div>
       </div>
 
-      <div class="progress-block">
-        <div class="progress-head">
-          <div class="progress-stats">
-            <span class="mono">${bytes(t.doneBytes)} / ${bytes(t.totalBytes)}</span>
-            ${speedPart}
-          </div>
-          <strong class="mono">${pctText}</strong>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill ${fillTone}" style="width:${pct.toFixed(1)}%"></div>
-        </div>
-      </div>
+      ${progressHtml}
 
       ${t.message ? `<div class="inline-note ${noteTone}"><span>${ICONS.info}</span><span>${escapeText(t.message)}</span></div>` : ""}
     </div>`;
@@ -790,6 +821,7 @@ function renderSubscriptions(subs, peers) {
           <span>${r.autoUpdate ? "自动更新已开启" : "手动更新模式"}</span>
         </div>
         <div class="entity-actions">
+          <button class="btn btn-ghost btn-xs" data-act="openSubDir" data-id="${escapeText(r.id)}">打开目录</button>
           <button class="btn btn-soft btn-xs" data-act="check" data-id="${escapeText(r.id)}" ${isSyncing ? "disabled" : ""}>检查更新</button>
           <button class="btn btn-primary btn-xs" data-act="sync" data-id="${escapeText(r.id)}" ${isSyncing ? "disabled" : ""}>立即同步</button>
           <button class="btn btn-danger-ghost btn-xs" data-act="unsubscribe" data-id="${escapeText(r.id)}">取消订阅</button>
@@ -978,8 +1010,13 @@ function renderHistoryItems() {
     if (r.text != null) {
       actions += `<button class="btn btn-soft btn-xs" data-act="read" data-id="${escapeText(r.key)}">查看全文</button>`;
       actions += `<button class="btn btn-accent-soft btn-xs" data-act="copy" data-id="${escapeText(r.key)}">复制</button>`;
-    } else if (r.previewable && !r.missing) {
-      actions += `<button class="btn btn-soft btn-xs" data-act="past" data-id="${escapeText(r.key)}">预览</button>`;
+    } else {
+      if (r.previewable && !r.missing) {
+        actions += `<button class="btn btn-soft btn-xs" data-act="past" data-id="${escapeText(r.key)}">预览</button>`;
+      }
+      if (r.localPath && !r.missing) {
+        actions += `<button class="btn btn-ghost btn-xs" data-act="openHistoryDir" data-id="${escapeText(r.key)}">打开目录</button>`;
+      }
     }
 
     const sizeMeta = kind !== "TEXT"
@@ -1273,6 +1310,36 @@ async function act(action, id) {
       break;
     }
 
+    case "saveAndLeave": {
+      const target = pendingNavTarget;
+      const name = $("name").value.trim();
+      const path = $("path").value.trim();
+      if (!name) throw Error("设备名称不能为空");
+      if (!path) throw Error("默认下载目录不能为空");
+      await call("settings", { name, path, count: +$("count").value, auto: $("auto").checked });
+      setSettingsDirty(false);
+      pendingNavTarget = null;
+      closeDialog();
+      toast("设置已保存", "ok");
+      await refresh();
+      if (target) openPage(target, true);
+      return;
+    }
+
+    case "discardLeave": {
+      const target = pendingNavTarget;
+      pendingNavTarget = null;
+      if (snapshot) fillSettings(snapshot.settings);
+      closeDialog();
+      if (target) openPage(target, true);
+      return;
+    }
+
+    case "openSubDir":
+    case "openHistoryDir":
+      await call(action, { id });
+      return;
+
     case "prev":
       offset = Math.max(0, offset - 20);
       return loadHistory();
@@ -1549,6 +1616,11 @@ function boot() {
 
   $("query").oninput = () => {
     $("clearSearch").hidden = !$("query").value;
+    if (!$("query").value && query !== "") {
+      offset = 0;
+      query = "";
+      loadHistory().catch(report);
+    }
   };
 
   for (const id of ["name", "path"]) {
@@ -1557,6 +1629,7 @@ function boot() {
   $("auto").addEventListener("change", checkSettingsDirty);
 
   document.onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape" && !$("shade").hidden) closeDialog();
     if (e.key === "Enter" && e.target.id === "query") {
       e.preventDefault();

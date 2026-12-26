@@ -246,6 +246,19 @@ public final class HtmlDesktop implements AutoCloseable {
             case "sync" -> sync.sync(UUID.fromString(id));
             case "auto" -> sync.setAutoUpdate(UUID.fromString(id), args.get("enabled").getAsBoolean());
             case "unsubscribe" -> sync.unsubscribe(UUID.fromString(id));
+            case "openSubDir" -> {
+                var sub = sync.subscriptions().stream().filter(s -> s.id().toString().equals(id)).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException("订阅不存在"));
+                yield openDirectory(sub.localRoot());
+            }
+            case "openHistoryDir" -> {
+                var item = history.stream().filter(h -> historyKey(h).equals(id)).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException("历史记录不存在"));
+                if (item.localPath() == null || item.localPath().isBlank()) {
+                    throw new IllegalStateException("该记录没有关联的本地路径");
+                }
+                yield openDirectory(Path.of(item.localPath()));
+            }
             case "publish", "publishFolder", "local" -> {
                 File file = action.equals("publishFolder") ? new DirectoryChooser().showDialog(stage)
                         : new FileChooser().showOpenDialog(stage);
@@ -289,6 +302,26 @@ public final class HtmlDesktop implements AutoCloseable {
                     previewPaths.get(Integer.parseInt(id))));
             default -> throw new IllegalArgumentException("未知操作");
         };
+    }
+
+    private CompletionStage<?> openDirectory(Path raw) {
+        return CompletableFuture.runAsync(() -> {
+            Path target = raw.toAbsolutePath().normalize();
+            Path dir = java.nio.file.Files.isDirectory(target) ? target
+                    : (java.nio.file.Files.exists(target) ? target.getParent() : null);
+            if (dir == null || !java.nio.file.Files.isDirectory(dir)) {
+                throw new IllegalStateException("本地路径已不存在或已被移动");
+            }
+            try {
+                if (java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().open(dir.toFile());
+                } else {
+                    throw new IllegalStateException("当前桌面环境不支持打开文件管理器");
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("无法打开目录：" + e.getMessage(), e);
+            }
+        }, database);
     }
 
     private CompletionStage<?> preview(CompletionStage<PreviewData> data) {
