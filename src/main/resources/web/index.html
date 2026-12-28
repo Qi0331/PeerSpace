@@ -55,7 +55,10 @@
         <h1 id="title">快速互传</h1>
         <span id="subtitle" class="subtitle-pill">正在发现局域网设备…</span>
       </div>
-      <div class="topbar-actions" id="topActions"></div>
+      <div class="topbar-right">
+        <div class="topbar-actions" id="topActions"></div>
+        <button class="btn btn-ghost btn-icon help-btn" id="helpBtn" data-act="helpDialog" title="使用说明与快捷键" aria-label="使用说明与快捷键">?</button>
+      </div>
     </header>
 
     <main class="content" id="content">
@@ -215,6 +218,15 @@
             </div>
             <div class="setting-row">
               <div class="setting-label">
+                <span>本机局域网地址</span>
+                <small>若局域网屏蔽自动发现，可将此地址发给对方用于手动连接</small>
+              </div>
+              <div class="setting-control addr-control" id="settingsLanAddrs">
+                <code class="id-badge mono">正在检测…</code>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
                 <span>设备唯一 ID</span>
                 <small>首次启动持久生成，不随 IP 变化</small>
               </div>
@@ -318,7 +330,10 @@
 <div id="toast" class="toast" role="status" hidden>
   <span id="toastIcon" class="toast-icon" aria-hidden="true"></span>
   <span id="toastText" class="toast-text"></span>
-  <button id="toastAction" class="toast-action" hidden></button>
+  <div class="toast-actions">
+    <button id="toastAction" class="toast-action" hidden></button>
+    <button id="toastAction2" class="toast-action" hidden></button>
+  </div>
   <button class="toast-close" data-act="dismissToast" aria-label="关闭提示">×</button>
 </div>
 

@@ -42,7 +42,7 @@ public final class Main extends Application {
     private final java.util.function.BiConsumer<Stage, AppContext> display;
 
     public Main() {
-        this(HtmlDesktop::show);
+        this.display = null;
     }
 
     Main(java.util.function.BiConsumer<Stage, AppContext> display) {
@@ -121,7 +121,8 @@ public final class Main extends Application {
             Platform.runLater(() -> {
                 if (stopped.get()) return;
                 try {
-                    display.accept(stage, context);
+                    if (display != null) display.accept(stage, context);
+                    else HtmlDesktop.show(stage, context, options.tcpPort());
                     windowReady = true;
                 } catch (RuntimeException error) {
                     showFailure(stage, "主窗口加载失败", error);

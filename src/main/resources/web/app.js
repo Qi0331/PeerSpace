@@ -75,7 +75,8 @@ const ICONS = {
   warn: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4L14.2 13.2H1.8L8 2.4Z"/><path d="M8 6.4V9.4M8 11.4H8.01"/></svg>',
   check: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4L6.4 11.6L12.8 4.8"/></svg>',
   info: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.2V11M8 5.2H8.01"/></svg>',
-  eye: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 8S4.2 3.8 8 3.8 14.2 8 14.2 8 11.8 12.2 8 12.2 1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="1.8"/></svg>'
+  eye: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 8S4.2 3.8 8 3.8 14.2 8 14.2 8 11.8 12.2 8 12.2 1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="1.8"/></svg>',
+  copy: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M3.6 10.6H3a1.5 1.5 0 01-1.5-1.5V3A1.5 1.5 0 013 1.5h6.1A1.5 1.5 0 0110.6 3v.6"/></svg>'
 };
 
 /* File Type Fingerprint: real extension -> semantic category, icon & monospace ext badge */
@@ -115,6 +116,9 @@ function fpBadge(fp) {
 
 const pending = new Map();
 const selected = new Set();
+const dismissedTasks = new Set();
+const prevTaskStates = new Map();
+const prevSubStates = new Map();
 let serial = 0;
 let page = "quick";
 let mode = "files";
@@ -123,6 +127,7 @@ let snapshot = null;
 let offset = 0;
 let query = "";
 let toastTimer = null;
+let searchDebounceTimer = null;
 let sending = false;
 let refreshing = false;
 let browseVersion = 0;
@@ -140,6 +145,12 @@ let previewFileIndex = 0;
 let previewWrap = false;
 let previewActualSize = false;
 let pendingNavTarget = null;
+let pendingSubscribeId = null;
+let lastSeenTextId = null;
+let latestReceivedTextObj = null;
+let userDeselectedSinglePeer = false;
+let lastSinglePeerId = null;
+let recentHostsMemory = [];
 
 const escapeText = value => String(value ?? "")
   .replaceAll("&", "&amp;")
@@ -165,6 +176,54 @@ function formatTime(ms) {
     ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
     : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   return `${datePart} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function friendlyError(err) {
+  const raw = String(err?.message ?? err ?? "操作失败，请重试").trim();
+  if (!raw) return "操作失败，请重试";
+  const lower = raw.toLowerCase();
+  if (lower.includes("connection refused")) return "无法连接到对方设备：请确认对方已打开 PeerSpace，且 IP 和端口（默认 45455）正确";
+  if (lower.includes("timed out") || lower.includes("sockettimeout")) return "连接或等待响应超时，请检查双方是否在同一局域网或防火墙设置";
+  if (lower.includes("noroutetohost") || lower.includes("network is unreachable")) return "目标主机不可达，请确认两台电脑连接在同一个局域网/Wi-Fi 下";
+  if (lower.includes("unknownhost")) return "地址格式无法解析，请输入正确的 IPv4 地址（例如 192.168.1.10）";
+  if (lower.includes("invalid ipv4")) return "请输入有效的 IPv4 地址和端口（1–65535）";
+  if (lower.includes("unexpected hello identity")) return "握手校验失败：不能连接本机自身，或目标端口不是有效的 PeerSpace 实例";
+  if (lower.includes("not authorized") || lower.includes("rejected")) return "对方未授权或已拒绝该访问请求";
+  if (lower.includes("stale source") || lower.includes("source changed")) return "对方源文件在传输期间发生了变动，请重新发起操作";
+  if (lower.includes("download directory is not writable")) return "所选下载目录不可写，请更换一个有写入权限的文件夹";
+  if (lower.includes("connection reset") || lower.includes("broken pipe")) return "网络连接意外中断，请检查网络后点击「继续」恢复传输";
+  if (lower.includes("network closed") || lower.includes("service closed")) return "网络服务已停止，请重新启动软件";
+  if (lower.includes("busy") || lower.includes("too many pending")) return "对方当前待处理请求较多，请稍后再试";
+  if (lower.includes("invalid text encoding or length")) return "纯文本内容不能为空，且不能超过 64 KiB 上限";
+  return raw;
+}
+
+function loadRecentHosts() {
+  try {
+    const raw = window.localStorage?.getItem("peerspace.recentHosts");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.slice(0, 5);
+    }
+  } catch (_) {}
+  return recentHostsMemory.slice(0, 5);
+}
+
+function saveRecentHost(host, port, name) {
+  const entry = { host, port: Number(port), name: name || `${host}:${port}` };
+  const prev = loadRecentHosts().filter(x => !(x.host === entry.host && Number(x.port) === entry.port));
+  const next = [entry, ...prev].slice(0, 5);
+  recentHostsMemory = next;
+  try {
+    window.localStorage?.setItem("peerspace.recentHosts", JSON.stringify(next));
+  } catch (_) {}
+}
+
+function primaryLanAddress(s = snapshot) {
+  if (!s) return "";
+  const hosts = Array.isArray(s.localHosts) && s.localHosts.length ? s.localHosts : [];
+  const port = s.localPort || 45455;
+  return hosts.length ? `${hosts[0]}:${port}` : "";
 }
 
 function stateBadge(stateKey) {
@@ -199,26 +258,33 @@ function loadingHtml(text = "正在加载…") {
   return `<div class="empty-state"><div class="spinner"></div><p style="margin-top:12px">${escapeText(text)}</p></div>`;
 }
 
-function toast(message, type = "info", action = null) {
+function bindToastButton(btn, action) {
+  if (!btn) return;
+  if (action) {
+    btn.textContent = action.label;
+    btn.dataset.act = action.act || "";
+    btn.dataset.page = action.page || "";
+    btn.dataset.id = action.id || "";
+    btn.hidden = false;
+  } else {
+    btn.hidden = true;
+    btn.dataset.act = "";
+    btn.dataset.page = "";
+    btn.dataset.id = "";
+  }
+}
+
+function toast(message, type = "info", action = null, action2 = null) {
   clearTimeout(toastTimer);
   const el = $("toast");
   el.className = "toast" + (type && type !== "info" ? " " + type : "");
   $("toastIcon").innerHTML = type === "ok" ? ICONS.check : type === "error" || type === "warn" ? ICONS.warn : ICONS.info;
   $("toastText").textContent = message;
-  const actBtn = $("toastAction");
-  if (action) {
-    actBtn.textContent = action.label;
-    actBtn.dataset.act = action.act || "";
-    actBtn.dataset.page = action.page || "";
-    actBtn.dataset.id = action.id || "";
-    actBtn.hidden = false;
-  } else {
-    actBtn.hidden = true;
-    actBtn.dataset.act = "";
-    actBtn.dataset.page = "";
-  }
+  bindToastButton($("toastAction"), action);
+  bindToastButton($("toastAction2"), action2);
   el.hidden = false;
-  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 6000 : 4200);
+  const hasAction = !!(action || action2);
+  toastTimer = setTimeout(() => { el.hidden = true; }, hasAction ? 7500 : 4200);
 }
 
 function hideToast() {
@@ -227,7 +293,7 @@ function hideToast() {
 }
 
 function report(e) {
-  toast(e?.message || String(e), "error");
+  toast(friendlyError(e), "error");
 }
 
 function call(action, args = {}) {
@@ -237,9 +303,66 @@ function call(action, args = {}) {
   });
 }
 
+function handleDroppedItems(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return;
+
+  if (page === "quick") {
+    call("commitDrop", { mode: "quick" }).then(() => {
+      setMode("files");
+      toast(`已添加 ${list.length} 项到待发队列`, "ok");
+    }).catch(report);
+    return;
+  }
+
+  const rowsHtml = list.slice(0, 6).map(item =>
+    `<div class="drop-preview-row"><span>${escapeText(item.name)}</span><small class="mono">${item.directory ? "文件夹" : bytes(item.size)}</small></div>`
+  ).join("") + (list.length > 6 ? `<div class="drop-preview-row"><span>… 另有 ${list.length - 6} 项</span><small></small></div>` : "");
+
+  if (page === "resource" && resourceTab === "mine") {
+    dialog(
+      "拖入了本地文件",
+      `<p style="margin:0;color:var(--text-secondary);line-height:1.6">你当前位于「我的发布」页面，请选择对这 <strong>${list.length}</strong> 项的处理方式：</p>
+       <div class="drop-preview-list">${rowsHtml}</div>
+       <div class="modal-foot">
+         <button class="btn btn-ghost" data-act="close">取消</button>
+         <button class="btn btn-soft" data-act="dropToQuick">添加到快速互传</button>
+         <button class="btn btn-primary" data-act="dropToPublish">直接发布为共享资源</button>
+       </div>`,
+      { size: "sm" }
+    );
+    return;
+  }
+
+  if (page === "settings" && settingsDirty) {
+    dialog(
+      "拖入了本地文件",
+      `<p style="margin:0;color:var(--text-secondary);line-height:1.6">你正在编辑设置且尚未保存。要先添加到快速互传并留在设置页，还是保存设置并立即切去发送？</p>
+       <div class="drop-preview-list">${rowsHtml}</div>
+       <div class="modal-foot">
+         <button class="btn btn-ghost" data-act="close">取消</button>
+         <button class="btn btn-soft" data-act="dropToQuickStay">加入队列但留在设置</button>
+         <button class="btn btn-primary" data-act="dropSaveAndQuick">保存设置并去发送</button>
+       </div>`,
+      { size: "sm" }
+    );
+    return;
+  }
+
+  call("commitDrop", { mode: "quick" }).then(() => {
+    openPage("quick", true);
+    setMode("files");
+    toast(`已将 ${list.length} 项添加到快速互传`, "ok");
+  }).catch(report);
+}
+
 function receive(name, data) {
   if (name === "drag") {
     $("dragOverlay").hidden = !data;
+    return;
+  }
+  if (name === "dropped") {
+    handleDroppedItems(data);
     return;
   }
   if (name === "files") {
@@ -286,7 +409,10 @@ function renderStagedFiles() {
         </div>
         <span class="staged-meta mono">${escapeText(meta)}</span>
       </div>
-      <button class="btn btn-ghost btn-icon" data-act="remove" data-id="${escapeText(f.id)}" title="移除">×</button>
+      <div class="staged-actions">
+        ${!isDir ? `<button class="btn btn-ghost btn-icon" data-act="previewStaged" data-id="${escapeText(f.id)}" title="发送前本地预览">${ICONS.eye}</button>` : ""}
+        <button class="btn btn-ghost btn-icon" data-act="remove" data-id="${escapeText(f.id)}" title="移除">×</button>
+      </div>
     </div>`;
   }).join("") + "</div>";
 }
@@ -324,7 +450,7 @@ function summary() {
   const sendBtn = $("send");
   sendBtn.disabled = sending || !count || (mode === "files" ? !files.length : textEmpty);
   sendBtn.textContent = sending
-    ? (mode === "files" ? "正在提交…" : "等待确认…")
+    ? (mode === "files" ? "正在提交…" : "等待对方确认…")
     : (mode === "files" ? "发送文件" : "发送文本");
 
   updateSelectAllButton();
@@ -358,7 +484,7 @@ function setMode(next) {
 function updateTopSubtitle() {
   const sub = $("subtitle");
   const peers = snapshot?.peers || [];
-  const tasks = snapshot?.tasks || [];
+  const tasks = visibleTasksList(snapshot?.tasks || []);
   const subs = snapshot?.subscriptions || [];
   const mine = snapshot?.mine || [];
 
@@ -384,7 +510,8 @@ function updateTopSubtitle() {
     else if (updates) sub.textContent = `${subs.length} 个订阅 · ${updates} 项有更新`;
     else sub.textContent = `${subs.length} 个订阅`;
   } else if (page === "history") {
-    sub.textContent = query ? `搜索：“${query}”` : "本机 SQLite 持久化记录";
+    const filterLabel = historyFilter === "ALL" ? "" : ` · 仅看${HISTORY_KINDS[historyFilter] || historyFilter}`;
+    sub.textContent = (query ? `搜索：“${query}”` : "本机 SQLite 持久化记录") + filterLabel;
   } else if (page === "settings") {
     sub.textContent = settingsDirty ? "有未保存的修改" : (snapshot?.settings?.deviceName || "本机偏好");
   }
@@ -394,6 +521,18 @@ function renderTopActions() {
   const box = $("topActions");
   if (page === "quick") {
     box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="connectDialog">${ICONS.plus}手动连接</button>`;
+  } else if (page === "transfer") {
+    const allTasks = snapshot?.tasks || [];
+    const finishable = visibleTasksList(allTasks).filter(t => isFinishedTaskState(t.state)).length;
+    const hiddenCount = allTasks.filter(t => dismissedTasks.has(t.id)).length;
+    let html = "";
+    if (finishable > 0) {
+      html += `<button class="btn btn-soft btn-sm" data-act="clearFinishedTasks">清理已结束 (${finishable})</button>`;
+    }
+    if (hiddenCount > 0) {
+      html += `<button class="btn btn-ghost btn-sm" data-act="restoreFinishedTasks">恢复已隐藏 (${hiddenCount})</button>`;
+    }
+    box.innerHTML = html;
   } else if (page === "resource") {
     box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="local" title="仅在本机检查文件预览，不会发布或上传">${ICONS.eye}本地预览</button>`;
   } else if (page === "sync") {
@@ -463,6 +602,7 @@ function setSettingsDirty(dirty) {
   settingsDirty = dirty;
   $("dirtyHint").hidden = !dirty;
   $("resetSettings").disabled = !dirty;
+  call("setDirty", { dirty }).catch(() => {});
   if (page === "settings") updateTopSubtitle();
 }
 
@@ -476,13 +616,22 @@ function checkSettingsDirty() {
   setSettingsDirty(dirty);
 }
 
+function isFinishedTaskState(state) {
+  return ["COMPLETED", "CANCELLED", "REJECTED", "FAILED"].includes(state);
+}
+
+function visibleTasksList(tasks) {
+  return tasks.filter(t => !dismissedTasks.has(t.id));
+}
+
 function taskBucket(state) {
   if (["WAITING_APPROVAL", "QUEUED", "RUNNING", "PAUSED", "INTERRUPTED", "VERIFYING"].includes(state)) return "ACTIVE";
   if (state === "COMPLETED") return "DONE";
   return "ISSUE";
 }
 
-function renderTasks(tasks, peers) {
+function renderTasks(rawTasks, peers) {
+  const tasks = visibleTasksList(rawTasks);
   const counts = { ALL: tasks.length, ACTIVE: 0, DONE: 0, ISSUE: 0 };
   let runningCount = 0;
   let totalSpeed = 0;
@@ -514,6 +663,11 @@ function renderTasks(tasks, peers) {
   const visible = taskFilter === "ALL" ? sorted : sorted.filter(t => taskBucket(t.state) === taskFilter);
 
   if (!tasks.length) {
+    const hiddenCount = rawTasks.length - tasks.length;
+    if (hiddenCount > 0) {
+      return emptyHtml(ICONS.transfer, "已清理当前传输视图", `共有 ${hiddenCount} 条已结束任务已隐藏，完整记录均保存在「历史记录」中。`,
+        '<button class="btn btn-soft btn-sm" data-act="restoreFinishedTasks">恢复显示</button> <button class="btn btn-primary btn-sm" data-page="quick">前往快速互传</button>');
+    }
     return emptyHtml(ICONS.transfer, "暂无传输任务", "发送文件、下载共享资源或触发文件夹同步后，进度会实时显示在这里。",
       '<button class="btn btn-primary btn-sm" data-page="quick">前往快速互传</button>');
   }
@@ -544,6 +698,12 @@ function renderTasks(tasks, peers) {
     }
     if (!["COMPLETED", "REJECTED", "FAILED", "CANCELLED", "CONFLICT"].includes(t.state)) {
       actions += `<button class="btn btn-danger-ghost btn-xs" data-act="CANCEL" data-id="${escapeText(t.id)}">取消</button>`;
+    }
+    if (t.state === "COMPLETED") {
+      if (!isProbablyDir) {
+        actions += `<button class="btn btn-soft btn-xs" data-act="previewTask" data-id="${escapeText(t.id)}">预览</button>`;
+      }
+      actions += `<button class="btn btn-accent-soft btn-xs" data-act="openTaskDir" data-id="${escapeText(t.id)}">打开目录</button>`;
     }
 
     const savedPct = (t.state === "COMPLETED" && t.totalBytes > 0 && t.doneBytes > t.networkBytes)
@@ -601,7 +761,7 @@ function renderTasks(tasks, peers) {
 
       ${progressHtml}
 
-      ${t.message ? `<div class="inline-note ${noteTone}"><span>${ICONS.info}</span><span>${escapeText(t.message)}</span></div>` : ""}
+      ${t.message ? `<div class="inline-note ${noteTone}"><span>${ICONS.info}</span><span>${escapeText(friendlyError(t.message))}</span></div>` : ""}
     </div>`;
   }).join("");
 }
@@ -613,7 +773,7 @@ function renderPeers(peers) {
   if (!peers.length) {
     $("peers").innerHTML = radarEmptyHtml(
       "正在寻找附近设备",
-      "在同局域网的另一台电脑上打开 PeerSpace，或手动输入 IPv4 地址直连。",
+      "在同局域网的另一台电脑上打开 PeerSpace，或点击下方「手动连接」输入对方地址。",
       `<button class="btn btn-primary btn-sm" data-act="connectDialog">${ICONS.plus}手动连接</button>`
     );
     return;
@@ -731,7 +891,7 @@ function renderRemoteList() {
         <div class="entity-actions">
           <button class="btn btn-soft btn-xs" data-act="inspect" data-id="${escapeText(r.id)}">预览</button>
           <button class="btn btn-accent-soft btn-xs" data-act="download" data-id="${escapeText(r.id)}">下载</button>
-          ${isDir ? `<button class="btn btn-primary btn-xs" data-act="subscribe" data-id="${escapeText(r.id)}">订阅</button>` : ""}
+          ${isDir ? `<button class="btn btn-primary btn-xs" data-act="subscribeDialog" data-id="${escapeText(r.id)}">订阅</button>` : ""}
         </div>
       </div>
     </div>`;
@@ -743,7 +903,7 @@ function renderPublications(mine) {
     $("publications").innerHTML = emptyHtml(
       ICONS.resource,
       "尚未发布共享资源",
-      "选择本机文件或文件夹发布到局域网，他人访问内容时仍需你确认。",
+      "选择或直接拖入本机文件/文件夹发布到局域网，他人访问内容时仍需你弹窗确认。",
       '<button class="btn btn-primary btn-sm" data-act="publish">发布文件</button> <button class="btn btn-soft btn-sm" data-act="publishFolder">发布文件夹</button>'
     );
     return;
@@ -768,6 +928,8 @@ function renderPublications(mine) {
           </div>
         </div>
         <div class="entity-actions">
+          ${!isDir ? `<button class="btn btn-soft btn-xs" data-act="previewMine" data-id="${escapeText(r.id)}">预览</button>` : ""}
+          <button class="btn btn-ghost btn-xs" data-act="openMineDir" data-id="${escapeText(r.id)}">打开目录</button>
           <button class="btn btn-danger-ghost btn-xs" data-act="revoke" data-id="${escapeText(r.id)}">取消发布</button>
         </div>
       </div>
@@ -792,7 +954,7 @@ function renderSubscriptions(subs, peers) {
     const isError = r.state === "ERROR";
     const isSyncing = r.state === "SYNCING" || r.state === "CHECKING";
     const noteTone = isConflict ? "warn" : isError ? "danger" : "";
-    const noteText = r.message || (isConflict ? "检测到本地文件已修改，已跳过覆盖以保护本地数据。请手动移动或重命名冲突文件后重试。" : "");
+    const noteText = r.message || (isConflict ? "检测到本地文件已修改，已跳过覆盖以保护本地数据。点击下方「如何解决冲突」查看步骤。" : "");
 
     return `<div class="entity-card ${isConflict ? "state-conflict" : isError ? "state-error" : ""}">
       <div class="entity-top">
@@ -813,7 +975,7 @@ function renderSubscriptions(subs, peers) {
         </div>
       </div>
 
-      ${noteText ? `<div class="inline-note ${noteTone}"><span>${isConflict || isError ? ICONS.warn : ICONS.info}</span><span>${escapeText(noteText)}</span></div>` : ""}
+      ${noteText ? `<div class="inline-note ${noteTone}"><span>${isConflict || isError ? ICONS.warn : ICONS.info}</span><span>${escapeText(friendlyError(noteText))}</span></div>` : ""}
 
       <div class="sub-card-foot">
         <div class="auto-toggle-wrap">
@@ -821,6 +983,7 @@ function renderSubscriptions(subs, peers) {
           <span>${r.autoUpdate ? "自动更新已开启" : "手动更新模式"}</span>
         </div>
         <div class="entity-actions">
+          ${isConflict ? `<button class="btn btn-warn-soft btn-xs" data-act="conflictGuide" data-id="${escapeText(r.id)}">如何解决冲突？</button>` : ""}
           <button class="btn btn-ghost btn-xs" data-act="openSubDir" data-id="${escapeText(r.id)}">打开目录</button>
           <button class="btn btn-soft btn-xs" data-act="check" data-id="${escapeText(r.id)}" ${isSyncing ? "disabled" : ""}>检查更新</button>
           <button class="btn btn-primary btn-xs" data-act="sync" data-id="${escapeText(r.id)}" ${isSyncing ? "disabled" : ""}>立即同步</button>
@@ -828,6 +991,20 @@ function renderSubscriptions(subs, peers) {
         </div>
       </div>
     </div>`;
+  }).join("");
+}
+
+function renderSettingsLanAddrs(s) {
+  const box = $("settingsLanAddrs");
+  if (!box) return;
+  const hosts = Array.isArray(s.localHosts) && s.localHosts.length ? s.localHosts : ["127.0.0.1"];
+  const port = s.localPort || 45455;
+  box.innerHTML = hosts.map(h => {
+    const addr = `${h}:${port}`;
+    return `<button type="button" class="addr-chip" data-act="copyAddr" data-id="${escapeText(addr)}" title="点击复制本机局域网地址">
+      <span>${escapeText(addr)}</span>
+      <span class="addr-chip-tag">${ICONS.copy}复制</span>
+    </button>`;
   }).join("");
 }
 
@@ -876,19 +1053,93 @@ function updateNavBadges(s) {
   }
 }
 
+function checkLiveNotifications(s) {
+  const isFirstLoad = !snapshot;
+
+  // 1. Newly accepted incoming pure text on receiver side
+  if (s.latestText && s.latestText.id) {
+    latestReceivedTextObj = s.latestText;
+    if (isFirstLoad) {
+      lastSeenTextId = s.latestText.id;
+    } else if (s.latestText.id !== lastSeenTextId) {
+      lastSeenTextId = s.latestText.id;
+      toast(
+        `已收到来自 ${s.latestText.peerName || "对方设备"} 的文本`,
+        "ok",
+        { label: "一键复制", act: "copyLatestText" },
+        { label: "查看全文", act: "readLatestText" }
+      );
+      if (page === "history") loadHistory().catch(() => {});
+    }
+  }
+
+  // 2. Transfer state transitions (completion / rejection / failure)
+  for (const t of s.tasks) {
+    const prev = prevTaskStates.get(t.id);
+    prevTaskStates.set(t.id, t.state);
+    if (isFirstLoad || prev === t.state) continue;
+
+    if (t.state === "COMPLETED") {
+      if (t.direction === "RECEIVE") {
+        toast(`已接收「${t.name}」（SHA-256 校验通过）`, "ok", { label: "打开目录", act: "openTaskDir", id: t.id });
+      } else {
+        toast(`已发送完成「${t.name}」`, "ok", page !== "transfer" ? { label: "查看传输", page: "transfer" } : null);
+      }
+      if (page === "history") loadHistory().catch(() => {});
+    } else if (t.state === "REJECTED") {
+      toast(`对方已拒绝或超时未确认「${t.name}」`, "warn", page !== "transfer" ? { label: "查看详情", page: "transfer" } : null);
+    } else if (t.state === "FAILED") {
+      toast(`传输失败「${t.name}」`, "error", page !== "transfer" ? { label: "查看原因", page: "transfer" } : null);
+    }
+  }
+
+  // 3. Subscription state transitions (new update / local conflict)
+  for (const r of s.subscriptions) {
+    const prev = prevSubStates.get(r.id);
+    prevSubStates.set(r.id, r.state);
+    if (isFirstLoad || prev === r.state) continue;
+
+    if (r.state === "UPDATE_AVAILABLE") {
+      toast(`订阅「${r.name}」有新版本可同步`, "warn", page !== "sync" ? { label: "前往同步", page: "sync" } : null);
+    } else if (r.state === "CONFLICT") {
+      toast(`订阅「${r.name}」存在本地修改冲突，已保护本地文件`, "warn", { label: "如何处理", act: "conflictGuide", id: r.id });
+    }
+  }
+}
+
 function render(s) {
   const changed = key => !snapshot || JSON.stringify(snapshot[key]) !== JSON.stringify(s[key]);
 
+  checkLiveNotifications(s);
+
   if (!snapshot) fillSettings(s.settings);
   if (s.localId) {
-    $("selfId").textContent = "ID " + s.localId.slice(0, 8);
+    const lan = primaryLanAddress(s);
+    $("selfId").textContent = lan || ("ID " + s.localId.slice(0, 8));
+    $("selfCard").title = lan ? `本机地址 ${lan} · 点击打开设置或复制` : "打开本机设置";
     $("settingsLocalId").textContent = s.localId;
+  }
+  if (changed("localHosts") || changed("localPort")) {
+    renderSettingsLanAddrs(s);
   }
   $("self").textContent = s.settings.deviceName || "本机";
 
   if (changed("peers")) {
     for (const id of [...selected]) {
       if (!s.peers.some(p => p.id === id)) selected.delete(id);
+    }
+    if (s.peers.length === 1) {
+      const loneId = s.peers[0].id;
+      if (lastSinglePeerId !== loneId) {
+        lastSinglePeerId = loneId;
+        userDeselectedSinglePeer = false;
+      }
+      if (selected.size === 0 && !userDeselectedSinglePeer) {
+        selected.add(loneId);
+      }
+    } else {
+      lastSinglePeerId = null;
+      userDeselectedSinglePeer = false;
     }
     renderPeers(s.peers);
     renderOwnerControls(s.peers);
@@ -897,6 +1148,7 @@ function render(s) {
 
   if (changed("tasks") || changed("peers")) {
     $("tasks").innerHTML = renderTasks(s.tasks, s.peers);
+    if (page === "transfer") renderTopActions();
   }
 
   if (changed("mine")) {
@@ -948,6 +1200,7 @@ function dialog(title, html, opts = {}) {
 
 function closeDialog() {
   previewVersion++;
+  pendingSubscribeId = null;
   $("shade").hidden = true;
   $("dialog").innerHTML = "";
   $("dialogHeadActions").innerHTML = "";
@@ -962,32 +1215,27 @@ function resetBrowse() {
 
 function renderHistoryItems() {
   const items = historyCache.slice(0, 20);
-  const filtered = historyFilter === "ALL" ? items : items.filter(r => r.kind === historyFilter);
 
   for (const btn of $("historyFilters").querySelectorAll(".pill")) {
     btn.classList.toggle("active", btn.dataset.id === historyFilter);
   }
 
   if (!items.length) {
+    const hasFilter = query || historyFilter !== "ALL";
     $("records").innerHTML = emptyHtml(
       ICONS.history,
-      query ? "没有找到匹配的记录" : "暂无历史记录",
-      query ? `未找到包含「${query}」的记录。` : "完成文件传输、文本发送或文件夹同步后，记录会自动保存在这里。",
-      query ? '<button class="btn btn-soft btn-sm" data-act="clearSearch">清空搜索</button>' : ""
-    );
-    return;
-  }
-  if (!filtered.length) {
-    $("records").innerHTML = emptyHtml(
-      ICONS.history,
-      "当前页没有该类型记录",
-      "可切换回「全部」或翻页查看更多记录。",
-      '<button class="btn btn-soft btn-sm" data-act="historyFilter" data-id="ALL">显示全部类型</button>'
+      hasFilter ? "没有找到匹配的记录" : "暂无历史记录",
+      query
+        ? `未找到包含「${query}」的${historyFilter === "ALL" ? "" : (HISTORY_KINDS[historyFilter] || "")}记录。`
+        : historyFilter !== "ALL"
+          ? `还没有「${HISTORY_KINDS[historyFilter] || historyFilter}」类型的历史记录。`
+          : "完成文件传输、文本发送或文件夹同步后，记录会自动保存在这里。",
+      hasFilter ? '<button class="btn btn-soft btn-sm" data-act="resetHistoryFilters">查看全部记录</button>' : ""
     );
     return;
   }
 
-  $("records").innerHTML = filtered.map(r => {
+  $("records").innerHTML = items.map(r => {
     const kind = r.kind || "FILE";
     const isSend = r.direction === "SEND";
     const kindLabel = HISTORY_KINDS[kind] || kind;
@@ -1063,7 +1311,7 @@ async function loadHistory() {
   const version = ++historyVersion;
   $("records").innerHTML = loadingHtml("正在查询历史记录…");
   try {
-    const items = await call("history", { query, offset });
+    const items = await call("history", { query, offset, kind: historyFilter });
     if (version !== historyVersion) return;
     historyCache = items;
     $("number").textContent = String(1 + offset / 20);
@@ -1074,7 +1322,7 @@ async function loadHistory() {
     renderHistoryItems();
   } catch (e) {
     if (version !== historyVersion) return;
-    $("records").innerHTML = emptyHtml(ICONS.warn, "历史记录加载失败", e?.message || String(e),
+    $("records").innerHTML = emptyHtml(ICONS.warn, "历史记录加载失败", friendlyError(e),
       `<button class="btn btn-soft btn-sm" data-act="refreshHistory">${ICONS.refresh}重试</button>`);
     throw e;
   }
@@ -1144,7 +1392,7 @@ async function preview(action, id) {
     data = await call(action, { id });
   } catch (e) {
     if (action === "remote" && version === previewVersion && $("preview")) {
-      $("preview").innerHTML = emptyHtml(ICONS.warn, "无法加载预览", e?.message || String(e));
+      $("preview").innerHTML = emptyHtml(ICONS.warn, "无法加载预览", friendlyError(e));
     }
     throw e;
   }
@@ -1168,14 +1416,23 @@ async function send() {
   if (isText && new Blob([text]).size > 65536) {
     throw Error("文本超过 64 KiB 上限，请分段发送");
   }
+  const jobMeta = [];
   const jobs = [];
+  const fileSnapshot = [...files];
   for (const id of selected) {
-    if (isText) jobs.push(call("text", { id, text }));
-    else for (const f of files) jobs.push(call("send", { id, file: f.id }));
+    if (isText) {
+      jobs.push(call("text", { id, text }));
+      jobMeta.push({ peerId: id, fileId: null });
+    } else {
+      for (const f of fileSnapshot) {
+        jobs.push(call("send", { id, file: f.id }));
+        jobMeta.push({ peerId: id, fileId: f.id });
+      }
+    }
   }
   sending = true;
   summary();
-  toast(isText ? "已发送文本请求，等待对方确认…" : "正在提交传输任务…", "info");
+  toast(isText ? "已发送文本请求，等待对方在弹窗中确认…" : "正在提交传输任务…", "info");
   const results = await Promise.allSettled(jobs);
   sending = false;
   summary();
@@ -1184,9 +1441,22 @@ async function send() {
   const refused = results.filter(r => r.status === "fulfilled" && r.value === false).length;
   const okCount = jobs.length - failed.length - refused;
 
+  if (!isText && okCount > 0) {
+    // Auto-clear files that succeeded for every target peer to prevent accidental re-sending
+    const failedFileIds = new Set();
+    results.forEach((res, idx) => {
+      if (res.status === "rejected" && jobMeta[idx].fileId) failedFileIds.add(jobMeta[idx].fileId);
+    });
+    for (const f of fileSnapshot) {
+      if (!failedFileIds.has(f.id)) {
+        await call("remove", { id: f.id }).catch(() => {});
+      }
+    }
+  }
+
   const msg = (isText ? "已接收 " : "已提交 ") + okCount + " / " + jobs.length
     + (refused ? "，拒绝或超时 " + refused : "")
-    + (failed.length ? "，失败 " + failed.length + "（" + failed[0].reason.message + "）" : "");
+    + (failed.length ? "，失败 " + failed.length + "（" + friendlyError(failed[0].reason) + "）" : "");
 
   const type = failed.length || refused === jobs.length ? "warn" : "ok";
   toast(msg, type, !isText && okCount > 0 ? { label: "查看传输中心", page: "transfer" } : null);
@@ -1194,6 +1464,156 @@ async function send() {
     $("message").value = "";
     summary();
   }
+}
+
+function openConnectDialog() {
+  const lan = primaryLanAddress();
+  const recent = loadRecentHosts();
+  const selfBanner = lan
+    ? `<div class="self-addr-banner">
+         <div class="self-addr-meta">
+           <small>本机局域网地址（可发给对方用于反向直连）</small>
+           <strong class="mono">${escapeText(lan)}</strong>
+         </div>
+         <button type="button" class="btn btn-soft btn-xs" data-act="copyAddr" data-id="${escapeText(lan)}">${ICONS.copy}复制</button>
+       </div>`
+    : "";
+  const recentHtml = recent.length
+    ? `<div class="recent-block">
+         <span class="recent-label">最近连接过</span>
+         <div class="recent-chips">
+           ${recent.map(r => `<button type="button" class="recent-chip" data-act="fillRecentHost" data-id="${escapeText(r.host + "|" + r.port)}">
+             <span>${escapeText(r.name)}</span><span class="mono" style="opacity:.75">${escapeText(r.host)}:${r.port}</span>
+           </button>`).join("")}
+         </div>
+       </div>`
+    : "";
+
+  dialog("手动连接设备",
+    `${selfBanner}${recentHtml}
+    <div class="form-field">
+      <label for="host">对方 IPv4 地址</label>
+      <input id="host" class="mono" placeholder="例如 192.168.1.10 或 127.0.0.1">
+    </div>
+    <div class="form-field">
+      <label for="port">TCP 端口</label>
+      <input type="number" id="port" class="mono" value="45455" min="1" max="65535">
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-act="close">取消</button>
+      <button class="btn btn-primary" data-act="connect">发起连接</button>
+    </div>`,
+    { size: "sm", sub: "若局域网屏蔽 UDP 广播，可直接输入对方 IPv4 地址握手直连" }
+  );
+}
+
+function openSubscribeDialog(resourceId) {
+  const res = (remoteCache || []).find(r => r.id === resourceId);
+  if (!res) return report("未找到该共享文件夹，请先刷新列表");
+  pendingSubscribeId = resourceId;
+  const defaultAuto = !!(snapshot?.settings?.autoSyncDefault);
+  const fp = fileFingerprint(res.name, true);
+  dialog(
+    "订阅共享文件夹",
+    `<div class="sub-form-card">
+      ${fpTile(fp)}
+      <div style="min-width:0;flex:1">
+        <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeText(res.name)}</strong>
+        <small>来源：${escapeText(remoteOwnerName || "对端设备")} · 大小 ${bytes(res.size)}</small>
+      </div>
+    </div>
+    <div class="form-field">
+      <label for="subDirInput">同步到本地哪个文件夹？</label>
+      <div class="path-pick-row">
+        <input id="subDirInput" class="mono" placeholder="请点击右侧选择本地保存目录…">
+        <button type="button" class="btn btn-soft btn-sm" data-act="pickSubDir">选择目录…</button>
+      </div>
+    </div>
+    <div class="switch-inline-row">
+      <div>
+        <strong>检测到更新时自动同步</strong>
+        <small>关闭则只提醒「有更新」，由你手动点同步</small>
+      </div>
+      <label class="switch-toggle">
+        <input type="checkbox" id="subAutoCheck" ${defaultAuto ? "checked" : ""}>
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <p class="modal-note">单向增量同步仅从对方拉取变化的数据块；如果你修改了本地文件，系统会标为「本地冲突」而绝不覆盖你的改动。</p>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-act="close">取消</button>
+      <button class="btn btn-primary" data-act="confirmSubscribe">发起订阅申请</button>
+    </div>`,
+    { size: "sm", sub: "发起后需等待对方弹窗点击「允许」" }
+  );
+}
+
+function openConflictGuide(subId) {
+  const sub = (snapshot?.subscriptions || []).find(r => r.id === subId);
+  if (!sub) return;
+  dialog(
+    "如何解决本地修改冲突？",
+    `<p style="margin:0;color:var(--text-secondary);line-height:1.6">
+      PeerSpace 发现本地文件夹 <strong>${escapeText(sub.name)}</strong> 里有你修改过的内容。为防止覆盖你的个人修改，已自动暂停本次同步。
+    </p>
+    ${sub.message ? `<p class="modal-note warn">${escapeText(sub.message)}</p>` : ""}
+    <div class="conflict-steps">
+      <div class="conflict-step">
+        <span class="step-num">1</span>
+        <div>
+          <strong>打开本地文件夹检查冲突文件</strong>
+          <p>点击下方「打开本地目录」，找到提示里的冲突文件，把它重命名或移动到别处做好备份（若不需要本地改动也可直接删除）。</p>
+        </div>
+      </div>
+      <div class="conflict-step">
+        <span class="step-num">2</span>
+        <div>
+          <strong>重新同步恢复最新状态</strong>
+          <p>处理完毕后，点击下方「重新同步」，软件会以增量分块方式安全拉取远端最新版本。</p>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-act="close">稍后处理</button>
+      <button class="btn btn-soft" data-act="openSubDir" data-id="${escapeText(sub.id)}">打开本地目录</button>
+      <button class="btn btn-primary" data-act="syncAfterConflict" data-id="${escapeText(sub.id)}">已处理，重新同步</button>
+    </div>`,
+    { size: "sm" }
+  );
+}
+
+function openHelpDialog() {
+  const lan = primaryLanAddress();
+  dialog(
+    "PeerSpace 使用指南与快捷键",
+    `<div class="help-grid">
+      <div class="help-card">
+        <h4>1. 找不到附近设备怎么办？</h4>
+        <p>请确认两台电脑连在同一个 Wi-Fi 或局域网内。如果教室/校园网屏蔽了 UDP 广播，点击右上角「手动连接」，输入对方本机地址${lan ? `（你的本机地址是 <code class="mono">${escapeText(lan)}</code>）` : ""}即可直连。</p>
+      </div>
+      <div class="help-card">
+        <h4>2. 为什么每次都要弹窗确认？</h4>
+        <p>为保障隐私安全，接收文件、纯文本、下载共享、远程预览和订阅均需对方点击「允许」（60 秒未点自动拒绝），且共享列表绝不暴露真实硬盘路径。</p>
+      </div>
+      <div class="help-card">
+        <h4>3. 断点续传与增量同步</h4>
+        <p>大文件按 1 MB 分块并做 SHA-256 校验，断网或重启后可续传已完好块；订阅文件夹只下载变化的数据块，本地改过的文件会被保护绝不覆盖。</p>
+      </div>
+      <div class="help-card">
+        <h4>4. 常用快捷键与拖拽</h4>
+        <p>直接把文件或文件夹拖进窗口即可快速发送（在「我的发布」拖入还能选择直接发布）。</p>
+        <div class="shortcut-list">
+          <span class="shortcut-item"><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> 发送纯文本</span>
+          <span class="shortcut-item"><span class="kbd">Esc</span> 关闭弹窗</span>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      ${lan ? `<button class="btn btn-soft" data-act="copyAddr" data-id="${escapeText(lan)}">${ICONS.copy}复制本机地址</button>` : ""}
+      <button class="btn btn-primary" data-act="close">知道了</button>
+    </div>`,
+    { size: "wide", sub: "局域网零服务器点对点文件共享与文件夹增量同步" }
+  );
 }
 
 async function act(action, id) {
@@ -1204,6 +1624,117 @@ async function act(action, id) {
     case "send": return send();
     case "close": return closeDialog();
     case "dismissToast": return hideToast();
+    case "helpDialog": return openHelpDialog();
+    case "connectDialog": return openConnectDialog();
+    case "subscribeDialog": return openSubscribeDialog(id);
+    case "conflictGuide": return openConflictGuide(id);
+
+    case "copyAddr": {
+      const ok = await call("copyPlain", { text: id });
+      return toast(ok ? `已复制地址：${id}` : "复制失败", ok ? "ok" : "error");
+    }
+
+    case "copyLatestText": {
+      if (!latestReceivedTextObj?.text) return;
+      const ok = await call("copyPlain", { text: latestReceivedTextObj.text });
+      hideToast();
+      return toast(ok ? "已将刚收到的文本复制到剪贴板" : "复制失败", ok ? "ok" : "error");
+    }
+
+    case "readLatestText": {
+      if (!latestReceivedTextObj?.text) return;
+      hideToast();
+      const text = latestReceivedTextObj.text;
+      const lineCount = text.split(/\r?\n/).length;
+      return dialog("刚收到的纯文本",
+        `<div class="ql-bar">
+          <div class="ql-meta"><span class="tag">来自 ${escapeText(latestReceivedTextObj.peerName || "对方设备")}</span><span class="mono">${bytes(new Blob([text]).size)}</span><span class="mono">${lineCount} 行</span></div>
+          <div class="ql-tools"><button class="btn btn-soft btn-xs" id="qlWrapBtn" data-act="togglePreviewWrap">${previewWrap ? "取消换行" : "自动换行"}</button></div>
+        </div>
+        ${buildCodeViewer(text)}
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-act="close">关闭</button>
+          <button class="btn btn-primary" data-act="copyLatestText">复制全部文本</button>
+        </div>`,
+        { size: "wide" }
+      );
+    }
+
+    case "fillRecentHost": {
+      const [h, p] = String(id || "").split("|");
+      if ($("host")) $("host").value = h || "";
+      if ($("port")) $("port").value = p || "45455";
+      $("host")?.focus();
+      return;
+    }
+
+    case "pickSubDir": {
+      const path = await call("subDirectory");
+      if (path && $("subDirInput")) $("subDirInput").value = path;
+      return;
+    }
+
+    case "confirmSubscribe": {
+      const targetId = pendingSubscribeId;
+      const dir = ($("subDirInput")?.value || "").trim();
+      const auto = !!($("subAutoCheck")?.checked);
+      if (!targetId) return closeDialog();
+      if (!dir) throw Error("请先选择本地保存目录");
+      closeDialog();
+      toast("已发送订阅授权申请，等待对方在弹窗中确认…", "info");
+      if (await call("subscribe", { id: targetId, dir, auto })) {
+        toast("已获得授权并建立文件夹订阅", "ok", { label: "查看我的订阅", page: "sync" });
+      } else {
+        hideToast();
+      }
+      break;
+    }
+
+    case "syncAfterConflict": {
+      closeDialog();
+      toast("正在重新检查并同步…", "info");
+      await call("sync", { id });
+      break;
+    }
+
+    case "dropToQuick": {
+      const count = await call("commitDrop", { mode: "quick" });
+      closeDialog();
+      openPage("quick", true);
+      setMode("files");
+      toast(`已添加 ${count} 项到快速互传`, "ok");
+      return;
+    }
+
+    case "dropToQuickStay": {
+      const count = await call("commitDrop", { mode: "quick" });
+      closeDialog();
+      toast(`已将 ${count} 项加入快速互传队列，你可以继续完成设置`, "ok");
+      return;
+    }
+
+    case "dropSaveAndQuick": {
+      const name = $("name").value.trim();
+      const path = $("path").value.trim();
+      if (!name) throw Error("设备名称不能为空");
+      if (!path) throw Error("默认下载目录不能为空");
+      await call("settings", { name, path, count: +$("count").value, auto: $("auto").checked });
+      setSettingsDirty(false);
+      const count = await call("commitDrop", { mode: "quick" });
+      closeDialog();
+      openPage("quick", true);
+      setMode("files");
+      toast(`设置已保存，并已添加 ${count} 项到快速互传`, "ok");
+      break;
+    }
+
+    case "dropToPublish": {
+      closeDialog();
+      toast("正在扫描并发布共享资源…", "info");
+      const count = await call("commitDrop", { mode: "publish" });
+      toast(`已成功发布 ${count} 项共享资源`, "ok");
+      break;
+    }
 
     case "togglePreviewZoom": {
       previewActualSize = !previewActualSize;
@@ -1224,40 +1755,47 @@ async function act(action, id) {
     case "toggleSelectAll": {
       const peers = snapshot?.peers || [];
       const allSelected = peers.every(p => selected.has(p.id));
-      if (allSelected) selected.clear();
-      else peers.forEach(p => selected.add(p.id));
+      if (allSelected) {
+        selected.clear();
+        if (peers.length === 1) userDeselectedSinglePeer = true;
+      } else {
+        peers.forEach(p => selected.add(p.id));
+        userDeselectedSinglePeer = false;
+      }
       renderPeers(peers);
       summary();
       return;
     }
 
-    case "clearFiles":
+    case "clearFiles": {
+      if (files.length >= 2) {
+        return dialog(
+          "确认清空待发队列？",
+          `<p style="margin:0;color:var(--text-secondary);line-height:1.6">当前队列中共有 <strong>${files.length}</strong> 项文件/文件夹，清空后需重新拖入或选择（不会删除你硬盘上的原文件）。</p>
+           <div class="modal-foot">
+             <button class="btn btn-ghost" data-act="close">取消</button>
+             <button class="btn btn-danger" data-act="confirmClearFiles">确认清空</button>
+           </div>`,
+          { size: "sm" }
+        );
+      }
       await call("clearFiles");
       return;
+    }
 
-    case "connectDialog":
-      return dialog("手动连接设备",
-        `<div class="form-field">
-          <label for="host">IPv4 地址</label>
-          <input id="host" class="mono" placeholder="例如 192.168.1.10 或 127.0.0.1">
-        </div>
-        <div class="form-field">
-          <label for="port">TCP 端口</label>
-          <input type="number" id="port" class="mono" value="45455" min="1" max="65535">
-        </div>
-        <div class="modal-foot">
-          <button class="btn btn-ghost" data-act="close">取消</button>
-          <button class="btn btn-primary" data-act="connect">发起连接</button>
-        </div>`,
-        { size: "sm", sub: "通过 TCP HELLO 握手直连指定设备" }
-      );
+    case "confirmClearFiles":
+      await call("clearFiles");
+      closeDialog();
+      toast("已清空待发队列", "ok");
+      return;
 
     case "connect": {
       const host = $("host").value.trim();
       const port = Number($("port").value);
-      if (!host) throw Error("请输入目标 IPv4 地址");
+      if (!host) throw Error("请输入对方 IPv4 地址");
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("请输入有效端口（1–65535）");
       const device = await call("connect", { host, port });
+      saveRecentHost(host, port, device.name);
       selected.add(device.id);
       closeDialog();
       snapshot = null;
@@ -1276,10 +1814,47 @@ async function act(action, id) {
       if (snapshot) $("tasks").innerHTML = renderTasks(snapshot.tasks, snapshot.peers);
       return;
 
+    case "clearFinishedTasks": {
+      const finished = visibleTasksList(snapshot?.tasks || []).filter(t => isFinishedTaskState(t.state));
+      finished.forEach(t => dismissedTasks.add(t.id));
+      if (snapshot) $("tasks").innerHTML = renderTasks(snapshot.tasks, snapshot.peers);
+      renderTopActions();
+      updateTopSubtitle();
+      toast(`已隐藏 ${finished.length} 条已结束任务（历史记录中仍完整保留）`, "ok", { label: "撤销", act: "restoreFinishedTasks" });
+      return;
+    }
+
+    case "restoreFinishedTasks":
+      dismissedTasks.clear();
+      hideToast();
+      if (snapshot) $("tasks").innerHTML = renderTasks(snapshot.tasks, snapshot.peers);
+      renderTopActions();
+      updateTopSubtitle();
+      return;
+
     case "PAUSE":
     case "RESUME":
-    case "CANCEL":
       await call("control", { id, control: action });
+      break;
+
+    case "CANCEL": {
+      const task = (snapshot?.tasks || []).find(t => t.id === id);
+      const pct = task && task.totalBytes ? Math.round((100 * task.doneBytes) / task.totalBytes) : 0;
+      return dialog(
+        "确认取消传输任务？",
+        `<p style="margin:0;color:var(--text-secondary);line-height:1.6">取消 <strong>${escapeText(task?.name || "该任务")}</strong>${pct > 0 ? `（当前进度 ${pct}%）` : ""} 将立刻停止传输并清理未完成的临时文件，且无法继续恢复。</p>
+         <div class="modal-foot">
+           <button class="btn btn-ghost" data-act="close">继续传输</button>
+           <button class="btn btn-danger" data-act="confirmCancelTask" data-id="${escapeText(id)}">确认取消</button>
+         </div>`,
+        { size: "sm" }
+      );
+    }
+
+    case "confirmCancelTask":
+      await call("control", { id, control: "CANCEL" });
+      closeDialog();
+      toast("已取消传输任务", "ok");
       break;
 
     case "directory": {
@@ -1337,6 +1912,8 @@ async function act(action, id) {
 
     case "openSubDir":
     case "openHistoryDir":
+    case "openTaskDir":
+    case "openMineDir":
       await call(action, { id });
       return;
 
@@ -1349,15 +1926,26 @@ async function act(action, id) {
       return loadHistory();
 
     case "search":
+      clearTimeout(searchDebounceTimer);
       offset = 0;
       query = $("query").value;
       return loadHistory();
 
     case "clearSearch":
+      clearTimeout(searchDebounceTimer);
       $("query").value = "";
       $("clearSearch").hidden = true;
       offset = 0;
       query = "";
+      return loadHistory();
+
+    case "resetHistoryFilters":
+      clearTimeout(searchDebounceTimer);
+      $("query").value = "";
+      $("clearSearch").hidden = true;
+      offset = 0;
+      query = "";
+      historyFilter = "ALL";
       return loadHistory();
 
     case "refreshHistory":
@@ -1365,8 +1953,8 @@ async function act(action, id) {
 
     case "historyFilter":
       historyFilter = id || "ALL";
-      renderHistoryItems();
-      return;
+      offset = 0;
+      return loadHistory();
 
     case "copy": {
       const ok = await call("copy", { id });
@@ -1394,6 +1982,9 @@ async function act(action, id) {
     case "past":
     case "local":
     case "remote":
+    case "previewStaged":
+    case "previewTask":
+    case "previewMine":
       return preview(action, id);
 
     case "check":
@@ -1497,14 +2088,9 @@ async function act(action, id) {
     }
 
     case "download":
-    case "subscribe":
-      toast("已发送访问申请，等待对方确认授权…", "info");
-      if (await call(action, { id })) {
-        toast(
-          action === "download" ? "已获得授权并提交下载任务" : "已获得授权并建立文件夹订阅",
-          "ok",
-          action === "download" ? { label: "查看传输中心", page: "transfer" } : { label: "查看我的订阅", page: "sync" }
-        );
+      toast("已发送下载申请，等待对方在弹窗中确认…", "info");
+      if (await call("download", { id })) {
+        toast("已获得授权并提交下载任务", "ok", { label: "查看传输中心", page: "transfer" });
       } else {
         hideToast();
       }
@@ -1513,7 +2099,7 @@ async function act(action, id) {
     case "inspect": {
       const version = ++previewVersion;
       const browser = browseVersion;
-      toast("正在申请远程预览授权…", "info");
+      toast("正在申请远程预览授权，等待对方确认…", "info");
       const paths = await call(action, { id });
       if (version !== previewVersion || browser !== browseVersion || page !== "resource" || resourceTab !== "nearby") return;
       hideToast();
@@ -1578,13 +2164,17 @@ function boot() {
     const b = event.target.closest("button");
     if (!b || b.disabled) return;
     if (b.dataset.page && !b.dataset.act) {
-      if (b.id === "toastAction") hideToast();
+      if (b.id === "toastAction" || b.id === "toastAction2") hideToast();
       return openPage(b.dataset.page);
     }
     if (!b.dataset.act) return;
 
     const managed = new Set(["send", "prev", "next", "resetSettings", "browseBtn"]);
-    const instant = new Set(["taskFilter", "historyFilter", "setCount", "pickPreviewFile", "dismissToast", "togglePreviewZoom", "togglePreviewWrap"]);
+    const instant = new Set([
+      "taskFilter", "historyFilter", "setCount", "pickPreviewFile", "dismissToast",
+      "togglePreviewZoom", "togglePreviewWrap", "fillRecentHost", "helpDialog",
+      "connectDialog", "subscribeDialog", "conflictGuide", "clearFinishedTasks", "restoreFinishedTasks"
+    ]);
     const shouldLock = !managed.has(b.id) && !instant.has(b.dataset.act);
     if (shouldLock) b.disabled = true;
     try {
@@ -1600,7 +2190,13 @@ function boot() {
   $("peers").onchange = e => {
     const id = e.target.dataset.peer;
     if (!id) return;
-    if (e.target.checked) selected.add(id); else selected.delete(id);
+    if (e.target.checked) {
+      selected.add(id);
+      userDeselectedSinglePeer = false;
+    } else {
+      selected.delete(id);
+      if ((snapshot?.peers || []).length === 1) userDeselectedSinglePeer = true;
+    }
     const card = e.target.closest(".peer-card");
     if (card) card.classList.toggle("selected", e.target.checked);
     summary();
@@ -1615,12 +2211,16 @@ function boot() {
   $("message").oninput = summary;
 
   $("query").oninput = () => {
-    $("clearSearch").hidden = !$("query").value;
-    if (!$("query").value && query !== "") {
-      offset = 0;
-      query = "";
-      loadHistory().catch(report);
-    }
+    const val = $("query").value;
+    $("clearSearch").hidden = !val;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      if (val !== query) {
+        offset = 0;
+        query = val;
+        loadHistory().catch(report);
+      }
+    }, 300);
   };
 
   for (const id of ["name", "path"]) {

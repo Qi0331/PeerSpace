@@ -120,6 +120,37 @@ class ShellAndResourceUiTest {
         return Window.getWindows().stream().filter(Window::isShowing).map(w -> w.getScene().getRoot())
                 .filter(DialogPane.class::isInstance).map(DialogPane.class::cast).findFirst().orElse(null);
     }
+    @Test void approvalLongTextUsesScrollableAreaAndShowsQueueCount() throws Exception {
+        var queue = fx(ApprovalQueue::new);
+        try {
+            String bigText = "第1行测试内容\n".repeat(40);
+            var first = queue.confirm(new Approval(PEER.id(), PEER.name(), "接收文本", bigText));
+            var second = queue.confirm(new Approval(PEER.id(), PEER.name(), "接收文本", "第二条"));
+            until(() -> fx(() -> dialog() != null));
+            fx(() -> {
+                var pane = dialog();
+                assertNotNull(pane);
+                var area = (TextArea) pane.lookup(".text-area");
+                assertNotNull(area, "长文本审批应使用可滚动 TextArea 避免撑爆窗口");
+                assertFalse(area.isEditable());
+                assertTrue(area.getText().contains("第1行测试内容"));
+                assertTrue(pane.lookupAll(".label").stream()
+                        .anyMatch(n -> n instanceof Label l && l.getText().contains("另有 1 条请求")));
+                var allow = pane.getButtonTypes().stream().filter(b -> b.getText().equals("允许")).findFirst().orElseThrow();
+                ((Button) pane.lookupButton(allow)).fire();
+                return null;
+            });
+            assertTrue(await(first));
+            until(() -> fx(() -> dialog() != null));
+            fx(() -> {
+                var pane = dialog();
+                var deny = pane.getButtonTypes().stream().filter(b -> b.getText().equals("拒绝")).findFirst().orElseThrow();
+                ((Button) pane.lookupButton(deny)).fire();
+                return null;
+            });
+            assertFalse(await(second));
+        } finally { fx(() -> { queue.close(); return null; }); }
+    }
     @Test void approvalTimeoutAndShutdownRejectAllPendingWork() throws Exception {
         var queue = fx(() -> new ApprovalQueue(250));
         try {

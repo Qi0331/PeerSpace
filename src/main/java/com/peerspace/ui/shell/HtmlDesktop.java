@@ -1,47 +1,70 @@
 package com.peerspace.ui.shell;
 
 import com.google.gson.*;
+import com.peerspace.contract.Contracts;
 import com.peerspace.contract.Contracts.*;
 import com.peerspace.ui.resource.ResourceActions;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.Scene;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
 import javafx.scene.input.*;
 import javafx.scene.web.WebView;
 import javafx.stage.*;
 import java.io.*;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 
 /** Only the bundled document can issue commands. Never expose Java objects to script. */
 public final class HtmlDesktop implements AutoCloseable {
+    private static final EnumSet<TransferState> ACTIVE_CLOSE_STATES = EnumSet.of(
+            TransferState.WAITING_APPROVAL, TransferState.QUEUED, TransferState.RUNNING,
+            TransferState.VERIFYING, TransferState.PAUSED);
+
     private final WebView view = new WebView();
     private final Stage stage;
     private final AppContext context;
+    private final int tcpPort;
     private final ResourceActions resources;
     private final Gson json = new GsonBuilder().registerTypeHierarchyAdapter(Path.class,
             (JsonSerializer<Path>) (value, type, ctx) -> new JsonPrimitive(value.toString())).create();
     private final Map<UUID, Path> files = new LinkedHashMap<>();
     private final ExecutorService database = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(8), r -> new Thread(r, "desktop-history"));
+            new ArrayBlockingQueue<>(16), r -> {
+                Thread t = new Thread(r, "desktop-history");
+                t.setDaemon(true);
+                return t;
+            }, new ThreadPoolExecutor.DiscardOldestPolicy());
     private List<HistoryItem> history = List.of();
     private List<ResourceInfo> remote = List.of();
+    private List<File> pendingDrop = List.of();
     private Peer owner;
     private SourceRef authorized;
     private List<String> previewPaths = List.of();
     private int browseVersion, previewVersion, historyVersion;
-    private boolean ready, closed;
+    private boolean ready, closed, forceClose, settingsDirty;
 
-    private HtmlDesktop(Stage stage, AppContext context) {
+    private HtmlDesktop(Stage stage, AppContext context, int tcpPort) {
         this.stage = stage;
         this.context = context;
+        this.tcpPort = tcpPort > 0 ? tcpPort : Contracts.TCP_PORT;
         resources = new ResourceActions(context);
     }
 
     public static void show(Stage stage, AppContext context) {
-        new HtmlDesktop(stage, context).open();
+        show(stage, context, Contracts.TCP_PORT);
+    }
+
+    public static void show(Stage stage, AppContext context, int tcpPort) {
+        new HtmlDesktop(stage, context, tcpPort).open();
     }
 
     private static String asset(String name) {
@@ -91,12 +114,14 @@ public final class HtmlDesktop implements AutoCloseable {
             emit("drag", false);
             boolean accepted = ready && event.getDragboard().hasFiles();
             if (accepted) {
-                addFiles(event.getDragboard().getFiles());
-                engine.executeScript("openPage('quick'); setMode('files')");
+                List<File> dropped = List.copyOf(event.getDragboard().getFiles());
+                pendingDrop = dropped;
+                emit("dropped", dropped.stream().map(HtmlDesktop::fileSummary).toList());
             }
             event.setDropCompleted(accepted);
             event.consume();
         });
+        stage.setOnCloseRequest(this::handleCloseRequest);
         stage.setMinWidth(1000);
         stage.setMinHeight(650);
         stage.setScene(new Scene(view, 1180, 760));
@@ -106,6 +131,48 @@ public final class HtmlDesktop implements AutoCloseable {
         stage.show();
         engine.loadContent(asset("index.html").replace("/*CSS*/", asset("style.css"))
                 .replace("/*JS*/", asset("app.js")));
+    }
+
+    private void handleCloseRequest(WindowEvent event) {
+        if (forceClose || closed) return;
+        long activeCount = context.transfers().transfers().stream()
+                .filter(t -> ACTIVE_CLOSE_STATES.contains(t.state()))
+                .count();
+        if (activeCount == 0 && !settingsDirty) return;
+
+        event.consume();
+        var reasons = new ArrayList<String>();
+        if (activeCount > 0) {
+            reasons.add("当前还有 " + activeCount + " 个传输任务未完成，退出将中断传输（下次打开可断点续传）。");
+        }
+        if (settingsDirty) {
+            reasons.add("设置页面还有未保存的修改，直接退出将丢失这些修改。");
+        }
+        var stay = new ButtonType("继续留在软件中", ButtonBar.ButtonData.CANCEL_CLOSE);
+        var exit = new ButtonType("仍要退出", ButtonBar.ButtonData.OK_DONE);
+        var confirm = new Alert(Alert.AlertType.CONFIRMATION, String.join("\n\n", reasons), stay, exit);
+        confirm.initOwner(stage);
+        confirm.setTitle("确认退出 PeerSpace？");
+        confirm.setHeaderText(activeCount > 0 ? "有传输任务正在进行" : "设置尚未保存");
+        confirm.showAndWait().ifPresent(choice -> {
+            if (exit.equals(choice)) {
+                forceClose = true;
+                stage.close();
+            }
+        });
+    }
+
+    private static Map<String, Object> fileSummary(File file) {
+        Path p = file.toPath().toAbsolutePath().normalize();
+        boolean dir = Files.isDirectory(p);
+        long size = 0;
+        if (!dir) {
+            try { size = Files.size(p); } catch (IOException ignored) {}
+        }
+        return Map.of(
+                "name", p.getFileName() == null ? p.toString() : p.getFileName().toString(),
+                "directory", dir,
+                "size", size);
     }
 
     private void showFailure(Throwable error) {
@@ -126,10 +193,10 @@ public final class HtmlDesktop implements AutoCloseable {
         }
         emit("files", files.entrySet().stream().map(e -> {
             Path p = e.getValue();
-            boolean dir = java.nio.file.Files.isDirectory(p);
+            boolean dir = Files.isDirectory(p);
             long size = 0;
             if (!dir) {
-                try { size = java.nio.file.Files.size(p); } catch (IOException ignored) {}
+                try { size = Files.size(p); } catch (IOException ignored) {}
             }
             return Map.of(
                     "id", e.getKey(),
@@ -177,8 +244,8 @@ public final class HtmlDesktop implements AutoCloseable {
         if (item.localPath() != null && !item.localPath().isBlank()) {
             try {
                 Path path = Path.of(item.localPath());
-                row.addProperty("previewable", java.nio.file.Files.isRegularFile(path));
-                row.addProperty("missing", java.nio.file.Files.notExists(path));
+                row.addProperty("previewable", Files.isRegularFile(path));
+                row.addProperty("missing", Files.notExists(path));
             } catch (java.nio.file.InvalidPathException invalid) {
                 row.addProperty("missing", true);
             }
@@ -186,25 +253,180 @@ public final class HtmlDesktop implements AutoCloseable {
         return row;
     }
 
+    private static List<String> localIpv4Hosts() {
+        var privateHosts = new LinkedHashSet<String>();
+        var otherHosts = new LinkedHashSet<String>();
+        try {
+            var interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                var nif = interfaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+                var addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
+                        String host = addr.getHostAddress();
+                        if (addr.isSiteLocalAddress()) privateHosts.add(host);
+                        else otherHosts.add(host);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        var result = new ArrayList<String>(privateHosts);
+        result.addAll(otherHosts);
+        if (result.isEmpty()) result.add("127.0.0.1");
+        return result;
+    }
+
+    private Map<String, Object> latestReceivedText() {
+        try {
+            for (var item : context.store().searchHistory("", 12, 0)) {
+                if (item.kind() == HistoryKind.TEXT && item.direction() == Direction.RECEIVE
+                        && "ACCEPTED".equals(item.state()) && item.text() != null) {
+                    return Map.of(
+                            "id", item.id().toString(),
+                            "peerName", Objects.toString(item.peerName(), "对方设备"),
+                            "text", item.text(),
+                            "time", item.time());
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return null;
+    }
+
+    private Optional<Path> resolveTaskPath(String taskId) {
+        return context.store().get("transfer.tasks", taskId).flatMap(raw -> {
+            try {
+                var obj = JsonParser.parseString(raw).getAsJsonObject();
+                String direction = obj.has("direction") && !obj.get("direction").isJsonNull()
+                        ? obj.get("direction").getAsString() : "";
+                if ("SEND".equals(direction) && obj.has("sourcePath") && !obj.get("sourcePath").isJsonNull()) {
+                    return Optional.of(Path.of(obj.get("sourcePath").getAsString()));
+                }
+                if (obj.has("destinationRoot") && !obj.get("destinationRoot").isJsonNull()) {
+                    Path root = Path.of(obj.get("destinationRoot").getAsString());
+                    boolean isDir = obj.has("manifest") && obj.get("manifest").isJsonObject()
+                            && obj.getAsJsonObject("manifest").has("directory")
+                            && obj.getAsJsonObject("manifest").get("directory").getAsBoolean();
+                    if (isDir) return Optional.of(root);
+                    if (obj.has("files") && obj.get("files").isJsonArray()) {
+                        var arr = obj.getAsJsonArray("files");
+                        if (arr.size() == 1 && arr.get(0).isJsonObject()
+                                && arr.get(0).getAsJsonObject().has("targetPath")) {
+                            return Optional.of(root.resolve(arr.get(0).getAsJsonObject().get("targetPath").getAsString()).normalize());
+                        }
+                    }
+                    return Optional.of(root);
+                }
+            } catch (RuntimeException ignored) {}
+            return Optional.empty();
+        });
+    }
+
+    private Optional<Path> resolveMinePath(String resourceId) {
+        return context.store().get("share.resources", resourceId).flatMap(raw -> {
+            try {
+                var obj = JsonParser.parseString(raw).getAsJsonObject();
+                if (obj.has("path") && !obj.get("path").isJsonNull()) {
+                    return Optional.of(Path.of(obj.get("path").getAsString()));
+                }
+            } catch (RuntimeException ignored) {}
+            return Optional.empty();
+        });
+    }
+
+    private List<HistoryItem> searchHistoryFiltered(String q, String kind, int offset) {
+        if (kind == null || kind.isBlank() || "ALL".equals(kind)) {
+            return context.store().searchHistory(q, 21, offset);
+        }
+        HistoryKind targetKind = HistoryKind.valueOf(kind);
+        var collected = new ArrayList<HistoryItem>(21);
+        int skipped = 0;
+        int rawOffset = 0;
+        final int batch = 100;
+        final int maxScan = 3000;
+        while (rawOffset < maxScan && collected.size() < 21) {
+            var page = context.store().searchHistory(q, batch, rawOffset);
+            if (page.isEmpty()) break;
+            for (var item : page) {
+                if (item.kind() == targetKind) {
+                    if (skipped < offset) skipped++;
+                    else {
+                        collected.add(item);
+                        if (collected.size() >= 21) break;
+                    }
+                }
+            }
+            if (page.size() < batch) break;
+            rawOffset += batch;
+        }
+        return collected;
+    }
+
     private CompletionStage<?> run(String action, JsonObject args) {
-        String id = args.has("id") ? args.get("id").getAsString() : "";
+        String id = args.has("id") && !args.get("id").isJsonNull() ? args.get("id").getAsString() : "";
         var devices = context.devices();
         var transfers = context.transfers();
         var sync = context.sync();
         var shares = context.shares();
         return switch (action) {
-            case "state" -> done(Map.of("localId", devices.localId().toString(), "peers", devices.peers(),
-                    "settings", devices.settings(), "tasks", transfers.transfers(),
-                    "subscriptions", sync.subscriptions(), "mine", shares.localResources()));
-            case "connect" -> devices.connect(args.get("host").getAsString(), args.get("port").getAsInt());
-            case "files" -> {
-                addFiles(new FileChooser().showOpenMultipleDialog(stage));
+            case "state" -> {
+                var localId = devices.localId().toString();
+                var peers = devices.peers();
+                var settings = devices.settings();
+                var tasks = transfers.transfers();
+                var subscriptions = sync.subscriptions();
+                var mine = shares.localResources();
+                yield CompletableFuture.supplyAsync(() -> {
+                    var map = new LinkedHashMap<String, Object>();
+                    map.put("localId", localId);
+                    map.put("localPort", tcpPort);
+                    map.put("localHosts", localIpv4Hosts());
+                    map.put("peers", peers);
+                    map.put("settings", settings);
+                    map.put("tasks", tasks);
+                    map.put("subscriptions", subscriptions);
+                    map.put("mine", mine);
+                    map.put("latestText", latestReceivedText());
+                    return map;
+                }, database);
+            }
+            case "setDirty" -> {
+                settingsDirty = args.has("dirty") && args.get("dirty").getAsBoolean();
                 yield done(null);
             }
-            case "folder", "directory" -> {
-                var file = new DirectoryChooser().showDialog(stage);
+            case "connect" -> devices.connect(args.get("host").getAsString(), args.get("port").getAsInt());
+            case "files" -> {
+                var chooser = new FileChooser();
+                chooser.setTitle("选择要发送的文件（可多选）");
+                addFiles(chooser.showOpenMultipleDialog(stage));
+                yield done(null);
+            }
+            case "folder", "directory", "subDirectory" -> {
+                var chooser = new DirectoryChooser();
+                chooser.setTitle(switch (action) {
+                    case "folder" -> "选择要发送的文件夹";
+                    case "subDirectory" -> "选择订阅同步的本地保存目录";
+                    default -> "选择默认下载保存目录";
+                });
+                var file = chooser.showDialog(stage);
                 if (file != null && action.equals("folder")) addFiles(List.of(file));
                 yield done(file == null ? null : file.toString());
+            }
+            case "commitDrop" -> {
+                String targetMode = args.has("mode") ? args.get("mode").getAsString() : "quick";
+                List<File> dropped = pendingDrop;
+                pendingDrop = List.of();
+                if (dropped.isEmpty()) yield done(0);
+                if ("publish".equals(targetMode)) {
+                    var futures = dropped.stream()
+                            .map(f -> shares.publish(f.toPath()).toCompletableFuture())
+                            .toList();
+                    yield CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
+                            .thenApply(v -> dropped.size());
+                }
+                addFiles(dropped);
+                yield done(dropped.size());
             }
             case "remove" -> {
                 files.remove(UUID.fromString(id));
@@ -216,6 +438,13 @@ public final class HtmlDesktop implements AutoCloseable {
                 addFiles(null);
                 yield done(null);
             }
+            case "previewStaged" -> {
+                Path target = files.get(UUID.fromString(id));
+                if (target == null || !Files.isRegularFile(target)) {
+                    throw new IllegalStateException("该项不是可预览的文件或已被移除");
+                }
+                yield preview(context.preview().local(target));
+            }
             case "send" -> transfers.send(peer(id), Objects.requireNonNull(files.get(
                     UUID.fromString(args.get("file").getAsString())), "文件已移除"));
             case "text" -> devices.sendText(peer(id), args.get("text").getAsString());
@@ -225,9 +454,11 @@ public final class HtmlDesktop implements AutoCloseable {
                     args.get("auto").getAsBoolean()));
             case "history" -> {
                 int version = ++historyVersion;
+                String q = args.get("query").getAsString();
+                int off = args.get("offset").getAsInt();
+                String kind = args.has("kind") && !args.get("kind").isJsonNull() ? args.get("kind").getAsString() : "ALL";
                 yield CompletableFuture.supplyAsync(() -> {
-                    var items = context.store().searchHistory(
-                            args.get("query").getAsString(), 21, args.get("offset").getAsInt());
+                    var items = searchHistoryFiltered(q, kind, off);
                     return Map.entry(items, items.stream().map(this::historyRow).toList());
                 }, database)
                         .thenApplyAsync(result -> {
@@ -240,6 +471,11 @@ public final class HtmlDesktop implements AutoCloseable {
                 if (action.equals("past")) yield preview(context.preview().local(Path.of(item.localPath())));
                 var content = new ClipboardContent();
                 content.putString(Objects.requireNonNull(item.text()));
+                yield done(Clipboard.getSystemClipboard().setContent(content));
+            }
+            case "copyPlain" -> {
+                var content = new ClipboardContent();
+                content.putString(args.get("text").getAsString());
                 yield done(Clipboard.getSystemClipboard().setContent(content));
             }
             case "check" -> sync.check(UUID.fromString(id));
@@ -259,9 +495,35 @@ public final class HtmlDesktop implements AutoCloseable {
                 }
                 yield openDirectory(Path.of(item.localPath()));
             }
+            case "openTaskDir" -> {
+                Path path = resolveTaskPath(id).orElseThrow(() -> new IllegalStateException("未找到该任务的本地路径"));
+                yield openDirectory(path);
+            }
+            case "previewTask" -> {
+                Path path = resolveTaskPath(id).orElseThrow(() -> new IllegalStateException("未找到该任务的本地文件"));
+                if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹暂不支持直接预览，请点「打开目录」查看");
+                yield preview(context.preview().local(path));
+            }
+            case "openMineDir" -> {
+                Path path = resolveMinePath(id).orElseThrow(() -> new IllegalStateException("未找到该共享资源的本地路径"));
+                yield openDirectory(path);
+            }
+            case "previewMine" -> {
+                Path path = resolveMinePath(id).orElseThrow(() -> new IllegalStateException("未找到该共享资源的本地文件"));
+                if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹暂不支持直接预览，请点「打开目录」查看");
+                yield preview(context.preview().local(path));
+            }
             case "publish", "publishFolder", "local" -> {
-                File file = action.equals("publishFolder") ? new DirectoryChooser().showDialog(stage)
-                        : new FileChooser().showOpenDialog(stage);
+                File file;
+                if (action.equals("publishFolder")) {
+                    var chooser = new DirectoryChooser();
+                    chooser.setTitle("选择要发布的共享文件夹");
+                    file = chooser.showDialog(stage);
+                } else {
+                    var chooser = new FileChooser();
+                    chooser.setTitle(action.equals("local") ? "选择要在本机预览的文件" : "选择要发布的共享文件");
+                    file = chooser.showOpenDialog(stage);
+                }
                 if (file == null) yield done(null);
                 if (action.equals("local")) yield preview(context.preview().local(file.toPath()));
                 yield shares.publish(file.toPath());
@@ -283,9 +545,20 @@ public final class HtmlDesktop implements AutoCloseable {
                 var target = owner;
                 if (action.equals("download")) yield resources.download(target, resource.id());
                 if (action.equals("subscribe")) {
-                    File dir = new DirectoryChooser().showDialog(stage);
-                    if (dir == null) yield done(null);
-                    yield sync.subscribe(target, resource, dir.toPath(), devices.settings().autoSyncDefault());
+                    Path localDir;
+                    boolean autoUpdate;
+                    if (args.has("dir") && !args.get("dir").isJsonNull() && !args.get("dir").getAsString().isBlank()) {
+                        localDir = Path.of(args.get("dir").getAsString().strip()).normalize();
+                        autoUpdate = args.has("auto") ? args.get("auto").getAsBoolean() : devices.settings().autoSyncDefault();
+                    } else {
+                        var chooser = new DirectoryChooser();
+                        chooser.setTitle("选择订阅同步的本地保存目录");
+                        File dir = chooser.showDialog(stage);
+                        if (dir == null) yield done(null);
+                        localDir = dir.toPath();
+                        autoUpdate = devices.settings().autoSyncDefault();
+                    }
+                    yield sync.subscribe(target, resource, localDir, autoUpdate);
                 }
                 int version = ++previewVersion;
                 authorized = null;
@@ -307,9 +580,9 @@ public final class HtmlDesktop implements AutoCloseable {
     private CompletionStage<?> openDirectory(Path raw) {
         return CompletableFuture.runAsync(() -> {
             Path target = raw.toAbsolutePath().normalize();
-            Path dir = java.nio.file.Files.isDirectory(target) ? target
-                    : (java.nio.file.Files.exists(target) ? target.getParent() : null);
-            if (dir == null || !java.nio.file.Files.isDirectory(dir)) {
+            Path dir = Files.isDirectory(target) ? target
+                    : (Files.exists(target) ? target.getParent() : null);
+            if (dir == null || !Files.isDirectory(dir)) {
                 throw new IllegalStateException("本地路径已不存在或已被移动");
             }
             try {

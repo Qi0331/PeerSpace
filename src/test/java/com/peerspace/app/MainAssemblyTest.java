@@ -156,9 +156,15 @@ class MainAssemblyTest {
             awaitScript(engine, "$('records').textContent.includes('本地文件已缺失') && "
                     + "$('records').querySelectorAll('[data-act=past]').length === 1 && "
                     + "$('records').querySelector('[data-act=past]').closest('.row').textContent.includes('present.txt')");
-            awaitScript(engine, "snapshot.settings.deviceName === '集成测试' && $('number').textContent === '1'");
+            awaitScript(engine, "snapshot.settings.deviceName === '集成测试' && $('number').textContent === '1' "
+                    + "&& Array.isArray(snapshot.localHosts) && snapshot.localHosts.length > 0 && snapshot.localPort === " + tcp);
             onFx(() -> {
-                engine.executeScript("$('nav-quick').click(); $('textMode').click()");
+                engine.executeScript("$('helpBtn').click()");
+                assertEquals(false, engine.executeScript("$('shade').hidden"));
+                assertEquals(true, engine.executeScript("$('dialogTitle').textContent.includes('使用指南')"));
+                engine.executeScript("closeDialog(); $('nav-quick').click(); document.querySelector('[data-act=connectDialog]').click()");
+                assertEquals(true, engine.executeScript("$('dialog').textContent.includes('" + tcp + "')"));
+                engine.executeScript("closeDialog(); $('textMode').click()");
                 assertEquals(false, engine.executeScript("$('message').hidden"));
                 engine.executeScript("selected.add('size-check'); $('message').value='中'.repeat(21846); summary(); $('send').click()");
                 return null;
