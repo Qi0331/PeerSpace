@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
@@ -21,6 +23,8 @@ import javafx.util.Duration;
 
 /** Dialogs use show(), never a nested event loop or blocking RPC worker. */
 final class ApprovalQueue implements ApprovalService, AutoCloseable {
+    private static final Pattern TRAILING_BYTES = Pattern.compile("\\((\\d+)\\s+bytes\\)\\s*$");
+
     private final ArrayDeque<Ticket> waiting = new ArrayDeque<>();
     private final AtomicInteger count = new AtomicInteger();
     private final Set<CompletableFuture<Boolean>> outstanding = ConcurrentHashMap.newKeySet();
@@ -71,17 +75,18 @@ final class ApprovalQueue implements ApprovalService, AutoCloseable {
         if (active == null) return;
         Ticket ticket = active;
 
+        String zhTitle = localizeTitle(ticket.approval.title());
         var allow = new ButtonType("允许", ButtonBar.ButtonData.YES);
         var deny = new ButtonType("拒绝", ButtonBar.ButtonData.NO);
         dialog = new Alert(Alert.AlertType.CONFIRMATION, "", allow, deny);
-        dialog.setTitle("PeerSpace · " + ticket.approval.title());
-        dialog.setHeaderText(ticket.approval.peerName() + " 请求" + ticket.approval.title());
+        dialog.setTitle("PeerSpace · " + zhTitle);
+        dialog.setHeaderText(localizeHeader(ticket.approval.peerName(), zhTitle));
         dialog.setResizable(true);
 
         var pane = dialog.getDialogPane();
         pane.setMinWidth(460);
         pane.setPrefWidth(500);
-        pane.setContent(buildContent(ticket));
+        pane.setContent(buildContent(ticket, zhTitle));
 
         dialog.setOnHidden(event -> finish(ticket, allow.equals(((Alert) event.getSource()).getResult())));
         dialog.show();
@@ -97,12 +102,36 @@ final class ApprovalQueue implements ApprovalService, AutoCloseable {
         }
     }
 
-    private VBox buildContent(Ticket ticket) {
-        String title = ticket.approval.title();
-        String detail = ticket.approval.detail();
+    static String localizeTitle(String raw) {
+        if (raw == null) return "操作确认";
+        String trimmed = raw.trim();
+        if ("Accept file transfer?".equalsIgnoreCase(trimmed)) return "接收文件";
+        if ("Accept text?".equalsIgnoreCase(trimmed)) return "接收文本";
+        return trimmed;
+    }
 
-        // Top metadata row: type badge + remaining queue count + live countdown
-        var typeBadge = new Label(title);
+    private static String localizeHeader(String peerName, String zhTitle) {
+        if ("接收文件".equals(zhTitle)) return peerName + " 请求向你发送文件";
+        if ("接收文本".equals(zhTitle)) return peerName + " 请求向你发送文本";
+        return peerName + " 请求「" + zhTitle + "」";
+    }
+
+    static String localizeDetail(String raw) {
+        if (raw == null) return "";
+        Matcher m = TRAILING_BYTES.matcher(raw);
+        if (m.find()) {
+            try {
+                long size = Long.parseLong(m.group(1));
+                return raw.substring(0, m.start()) + "（" + formatSize(size) + "）";
+            } catch (NumberFormatException ignored) {}
+        }
+        return raw;
+    }
+
+    private VBox buildContent(Ticket ticket, String zhTitle) {
+        String detail = localizeDetail(ticket.approval.detail());
+
+        var typeBadge = new Label(zhTitle);
         typeBadge.setStyle("-fx-background-color:#EFF6FF;-fx-text-fill:#1D4ED8;-fx-font-weight:bold;"
                 + "-fx-font-size:12px;-fx-padding:3 9 3 9;-fx-background-radius:99;-fx-border-color:#BFDBFE;-fx-border-radius:99;");
 
@@ -121,8 +150,7 @@ final class ApprovalQueue implements ApprovalService, AutoCloseable {
         if (timeoutMillis >= 1000) {
             countdown = new Timeline(new KeyFrame(Duration.seconds(1), e -> {
                 if (active == ticket && !ticket.result.isDone()) {
-                    String text = remainingText(ticket);
-                    timerLabel.setText(text);
+                    timerLabel.setText(remainingText(ticket));
                     long remSec = remainingSeconds(ticket);
                     timerLabel.setStyle(remSec <= 10
                             ? "-fx-text-fill:#BE123C;-fx-font-weight:bold;-fx-font-size:12px;"
@@ -151,7 +179,7 @@ final class ApprovalQueue implements ApprovalService, AutoCloseable {
             VBox.setVgrow(area, Priority.ALWAYS);
 
             int byteLen = detail.getBytes(StandardCharsets.UTF_8).length;
-            var metaHint = new Label("共 " + detail.length() + " 字（" + formatBytes(byteLen) + "）· 可上下滚动查看完整内容");
+            var metaHint = new Label("共 " + detail.length() + " 字（" + formatSize(byteLen) + "）· 可上下滚动查看完整内容");
             metaHint.setStyle("-fx-text-fill:#64748B;-fx-font-size:11.5px;");
             root.getChildren().addAll(area, metaHint);
         } else {
@@ -188,9 +216,11 @@ final class ApprovalQueue implements ApprovalService, AutoCloseable {
         return remainingSeconds(ticket) + " 秒后自动拒绝";
     }
 
-    private static String formatBytes(int bytes) {
+    private static String formatSize(long bytes) {
         if (bytes < 1024) return bytes + " B";
-        return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024L) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024L * 1024L) return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
     private void stopCountdown() {

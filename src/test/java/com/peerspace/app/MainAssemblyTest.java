@@ -162,6 +162,7 @@ class MainAssemblyTest {
                 engine.executeScript("$('helpBtn').click()");
                 assertEquals(false, engine.executeScript("$('shade').hidden"));
                 assertEquals(true, engine.executeScript("$('dialogTitle').textContent.includes('使用指南')"));
+                assertEquals(false, engine.executeScript("$('dialog').textContent.includes('Esc')"));
                 engine.executeScript("closeDialog(); $('nav-quick').click(); document.querySelector('[data-act=connectDialog]').click()");
                 assertEquals(true, engine.executeScript("$('dialog').textContent.includes('" + tcp + "')"));
                 engine.executeScript("closeDialog(); $('textMode').click()");

@@ -151,6 +151,11 @@ class ShellAndResourceUiTest {
             assertFalse(await(second));
         } finally { fx(() -> { queue.close(); return null; }); }
     }
+    @Test void approvalLocalizesEnglishTransferTitleAndBytes() {
+        assertEquals("接收文件", ApprovalQueue.localizeTitle("Accept file transfer?"));
+        assertTrue(ApprovalQueue.localizeDetail("作业.docx (13932 bytes)").contains("13.6 KB"));
+        assertFalse(ApprovalQueue.localizeDetail("作业.docx (13932 bytes)").contains("bytes"));
+    }
     @Test void approvalTimeoutAndShutdownRejectAllPendingWork() throws Exception {
         var queue = fx(() -> new ApprovalQueue(250));
         try {

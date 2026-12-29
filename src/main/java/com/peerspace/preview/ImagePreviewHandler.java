@@ -38,7 +38,9 @@ final class ImagePreviewHandler extends AbstractPreviewHandler {
                 String format = reader.getFormatName().toLowerCase(Locale.ROOT);
                 boolean matches = (format.equals("png") && meta.type().equals("png"))
                         || ((format.equals("jpeg") || format.equals("jpg"))
-                        && (meta.type().equals("jpg") || meta.type().equals("jpeg")));
+                        && (meta.type().equals("jpg") || meta.type().equals("jpeg")))
+                        || (format.equals("gif") && meta.type().equals("gif"))
+                        || (format.equals("bmp") && meta.type().equals("bmp"));
                 int width = reader.getWidth(0), height = reader.getHeight(0);
                 if (!matches || !ContractRules.previewImageAllowed(meta.size(), width, height))
                     return new PreviewData(meta, new byte[0]);

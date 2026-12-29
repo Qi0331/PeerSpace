@@ -25,9 +25,17 @@ import java.util.concurrent.*;
 
 /** Only the bundled document can issue commands. Never expose Java objects to script. */
 public final class HtmlDesktop implements AutoCloseable {
+    private static final String DELETED_TASKS_NS = "ui.deletedTasks";
     private static final EnumSet<TransferState> ACTIVE_CLOSE_STATES = EnumSet.of(
             TransferState.WAITING_APPROVAL, TransferState.QUEUED, TransferState.RUNNING,
             TransferState.VERIFYING, TransferState.PAUSED);
+    private static final EnumSet<TransferState> DELETABLE_TASK_STATES = EnumSet.of(
+            TransferState.COMPLETED, TransferState.CANCELLED, TransferState.REJECTED,
+            TransferState.FAILED, TransferState.CONFLICT);
+    private static final List<String> VIRTUAL_NIC_KEYWORDS = List.of(
+            "hyper-v", "virtual", "vethernet", "wsl", "vmware", "vbox", "virtualbox",
+            "docker", "tailscale", "wireguard", "zerotier", "tap-", "tun", "tunnel",
+            "vpn", "bluetooth", "npcap", "loopback", "teredo", "isatap", "clash", "mihomo");
 
     private final WebView view = new WebView();
     private final Stage stage;
@@ -37,6 +45,7 @@ public final class HtmlDesktop implements AutoCloseable {
     private final Gson json = new GsonBuilder().registerTypeHierarchyAdapter(Path.class,
             (JsonSerializer<Path>) (value, type, ctx) -> new JsonPrimitive(value.toString())).create();
     private final Map<UUID, Path> files = new LinkedHashMap<>();
+    private final Set<String> deletedTaskIds = ConcurrentHashMap.newKeySet();
     private final ExecutorService database = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16), r -> {
                 Thread t = new Thread(r, "desktop-history");
@@ -46,17 +55,25 @@ public final class HtmlDesktop implements AutoCloseable {
     private List<HistoryItem> history = List.of();
     private List<ResourceInfo> remote = List.of();
     private List<File> pendingDrop = List.of();
+    private Path lastLocalPreviewPath;
     private Peer owner;
     private SourceRef authorized;
     private List<String> previewPaths = List.of();
     private int browseVersion, previewVersion, historyVersion;
     private boolean ready, closed, forceClose, settingsDirty;
 
+    private record AdapterInfo(int priority, String label, String host) {}
+
     private HtmlDesktop(Stage stage, AppContext context, int tcpPort) {
         this.stage = stage;
         this.context = context;
         this.tcpPort = tcpPort > 0 ? tcpPort : Contracts.TCP_PORT;
         resources = new ResourceActions(context);
+        try {
+            for (var entry : context.store().list(DELETED_TASKS_NS)) {
+                deletedTaskIds.add(entry.key());
+            }
+        } catch (RuntimeException ignored) {}
     }
 
     public static void show(Stage stage, AppContext context) {
@@ -136,6 +153,7 @@ public final class HtmlDesktop implements AutoCloseable {
     private void handleCloseRequest(WindowEvent event) {
         if (forceClose || closed) return;
         long activeCount = context.transfers().transfers().stream()
+                .filter(t -> !deletedTaskIds.contains(t.id().toString()))
                 .filter(t -> ACTIVE_CLOSE_STATES.contains(t.state()))
                 .count();
         if (activeCount == 0 && !settingsDirty) return;
@@ -253,29 +271,68 @@ public final class HtmlDesktop implements AutoCloseable {
         return row;
     }
 
-    private static List<String> localIpv4Hosts() {
-        var privateHosts = new LinkedHashSet<String>();
-        var otherHosts = new LinkedHashSet<String>();
+    private static boolean isVirtualAdapter(String name, String displayName) {
+        String combined = (Objects.toString(name, "") + " " + Objects.toString(displayName, "")).toLowerCase(Locale.ROOT);
+        for (String kw : VIRTUAL_NIC_KEYWORDS) {
+            if (combined.contains(kw)) return true;
+        }
+        return false;
+    }
+
+    private static String adapterLabel(String name, String displayName) {
+        String combined = (Objects.toString(name, "") + " " + Objects.toString(displayName, "")).toLowerCase(Locale.ROOT);
+        if (combined.contains("wi-fi") || combined.contains("wlan") || combined.contains("wireless") || combined.contains("802.11")) {
+            return "Wi-Fi";
+        }
+        if (combined.contains("apple") || combined.contains("iphone") || combined.contains("rndis") || combined.contains("usb")) {
+            return "热点/USB";
+        }
+        if (combined.contains("eth") || combined.contains("realtek") || combined.contains("intel") || combined.contains("gigabit")) {
+            return "有线网";
+        }
+        return "局域网";
+    }
+
+    private static int adapterPriority(String label, InetAddress addr) {
+        int base = switch (label) {
+            case "Wi-Fi" -> 0;
+            case "热点/USB" -> 1;
+            case "有线网" -> 2;
+            default -> 3;
+        };
+        return addr.isSiteLocalAddress() ? base : base + 10;
+    }
+
+    static List<Map<String, String>> localNetworkAdapters() {
+        var physical = new ArrayList<AdapterInfo>();
+        var fallback = new ArrayList<AdapterInfo>();
+        var seenHosts = new HashSet<String>();
         try {
             var interfaces = NetworkInterface.getNetworkInterfaces();
             while (interfaces != null && interfaces.hasMoreElements()) {
                 var nif = interfaces.nextElement();
                 if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+                boolean virtual = isVirtualAdapter(nif.getName(), nif.getDisplayName());
+                String label = adapterLabel(nif.getName(), nif.getDisplayName());
                 var addrs = nif.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress addr = addrs.nextElement();
-                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
-                        String host = addr.getHostAddress();
-                        if (addr.isSiteLocalAddress()) privateHosts.add(host);
-                        else otherHosts.add(host);
-                    }
+                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) continue;
+                    String host = addr.getHostAddress();
+                    if (!seenHosts.add(host)) continue;
+                    var info = new AdapterInfo(adapterPriority(label, addr), virtual ? "虚拟网卡" : label, host);
+                    if (virtual) fallback.add(info);
+                    else physical.add(info);
                 }
             }
         } catch (Exception ignored) {}
-        var result = new ArrayList<String>(privateHosts);
-        result.addAll(otherHosts);
-        if (result.isEmpty()) result.add("127.0.0.1");
-        return result;
+
+        var chosen = physical.isEmpty() ? fallback : physical;
+        chosen.sort(Comparator.comparingInt(AdapterInfo::priority).thenComparing(AdapterInfo::host));
+        if (chosen.isEmpty()) {
+            return List.of(Map.of("label", "本机", "host", "127.0.0.1"));
+        }
+        return chosen.stream().map(a -> Map.of("label", a.label(), "host", a.host())).toList();
     }
 
     private Map<String, Object> latestReceivedText() {
@@ -335,11 +392,14 @@ public final class HtmlDesktop implements AutoCloseable {
         });
     }
 
-    private List<HistoryItem> searchHistoryFiltered(String q, String kind, int offset) {
-        if (kind == null || kind.isBlank() || "ALL".equals(kind)) {
+    private List<HistoryItem> searchHistoryFiltered(String q, String kind, String direction, int offset) {
+        boolean allKind = kind == null || kind.isBlank() || "ALL".equals(kind);
+        boolean allDir = direction == null || direction.isBlank() || "ALL".equals(direction);
+        if (allKind && allDir) {
             return context.store().searchHistory(q, 21, offset);
         }
-        HistoryKind targetKind = HistoryKind.valueOf(kind);
+        HistoryKind targetKind = allKind ? null : HistoryKind.valueOf(kind);
+        Direction targetDir = allDir ? null : Direction.valueOf(direction);
         var collected = new ArrayList<HistoryItem>(21);
         int skipped = 0;
         int rawOffset = 0;
@@ -349,7 +409,8 @@ public final class HtmlDesktop implements AutoCloseable {
             var page = context.store().searchHistory(q, batch, rawOffset);
             if (page.isEmpty()) break;
             for (var item : page) {
-                if (item.kind() == targetKind) {
+                if ((targetKind == null || item.kind() == targetKind)
+                        && (targetDir == null || item.direction() == targetDir)) {
                     if (skipped < offset) skipped++;
                     else {
                         collected.add(item);
@@ -374,14 +435,19 @@ public final class HtmlDesktop implements AutoCloseable {
                 var localId = devices.localId().toString();
                 var peers = devices.peers();
                 var settings = devices.settings();
-                var tasks = transfers.transfers();
+                var tasks = transfers.transfers().stream()
+                        .filter(t -> !deletedTaskIds.contains(t.id().toString()))
+                        .toList();
                 var subscriptions = sync.subscriptions();
                 var mine = shares.localResources();
                 yield CompletableFuture.supplyAsync(() -> {
+                    var adapters = localNetworkAdapters();
+                    var hosts = adapters.stream().map(a -> a.get("host")).toList();
                     var map = new LinkedHashMap<String, Object>();
                     map.put("localId", localId);
                     map.put("localPort", tcpPort);
-                    map.put("localHosts", localIpv4Hosts());
+                    map.put("localHosts", hosts);
+                    map.put("localAdapters", adapters);
                     map.put("peers", peers);
                     map.put("settings", settings);
                     map.put("tasks", tasks);
@@ -394,6 +460,20 @@ public final class HtmlDesktop implements AutoCloseable {
             case "setDirty" -> {
                 settingsDirty = args.has("dirty") && args.get("dirty").getAsBoolean();
                 yield done(null);
+            }
+            case "deleteTask" -> {
+                var target = transfers.transfers().stream()
+                        .filter(t -> t.id().toString().equals(id))
+                        .findFirst()
+                        .orElse(null);
+                if (target != null && !DELETABLE_TASK_STATES.contains(target.state())) {
+                    throw new IllegalStateException("进行中的任务无法直接删除，请先取消后再删除");
+                }
+                yield CompletableFuture.runAsync(() -> {
+                    deletedTaskIds.add(id);
+                    context.store().put(DELETED_TASKS_NS, id, "1");
+                    context.store().remove("transfer.tasks", id);
+                }, database);
             }
             case "connect" -> devices.connect(args.get("host").getAsString(), args.get("port").getAsInt());
             case "files" -> {
@@ -443,7 +523,8 @@ public final class HtmlDesktop implements AutoCloseable {
                 if (target == null || !Files.isRegularFile(target)) {
                     throw new IllegalStateException("该项不是可预览的文件或已被移除");
                 }
-                yield preview(context.preview().local(target));
+                lastLocalPreviewPath = target;
+                yield preview(context.preview().local(target), true);
             }
             case "send" -> transfers.send(peer(id), Objects.requireNonNull(files.get(
                     UUID.fromString(args.get("file").getAsString())), "文件已移除"));
@@ -457,8 +538,9 @@ public final class HtmlDesktop implements AutoCloseable {
                 String q = args.get("query").getAsString();
                 int off = args.get("offset").getAsInt();
                 String kind = args.has("kind") && !args.get("kind").isJsonNull() ? args.get("kind").getAsString() : "ALL";
+                String direction = args.has("direction") && !args.get("direction").isJsonNull() ? args.get("direction").getAsString() : "ALL";
                 yield CompletableFuture.supplyAsync(() -> {
-                    var items = searchHistoryFiltered(q, kind, off);
+                    var items = searchHistoryFiltered(q, kind, direction, off);
                     return Map.entry(items, items.stream().map(this::historyRow).toList());
                 }, database)
                         .thenApplyAsync(result -> {
@@ -468,7 +550,11 @@ public final class HtmlDesktop implements AutoCloseable {
             }
             case "copy", "past" -> {
                 var item = history.stream().filter(h -> historyKey(h).equals(id)).findFirst().orElseThrow();
-                if (action.equals("past")) yield preview(context.preview().local(Path.of(item.localPath())));
+                if (action.equals("past")) {
+                    Path p = Path.of(item.localPath());
+                    lastLocalPreviewPath = p;
+                    yield preview(context.preview().local(p), true);
+                }
                 var content = new ClipboardContent();
                 content.putString(Objects.requireNonNull(item.text()));
                 yield done(Clipboard.getSystemClipboard().setContent(content));
@@ -477,6 +563,13 @@ public final class HtmlDesktop implements AutoCloseable {
                 var content = new ClipboardContent();
                 content.putString(args.get("text").getAsString());
                 yield done(Clipboard.getSystemClipboard().setContent(content));
+            }
+            case "openPreviewFile" -> {
+                Path target = lastLocalPreviewPath;
+                if (target == null || !Files.isRegularFile(target)) {
+                    throw new IllegalStateException("本地文件已不存在或已被移动");
+                }
+                yield openFileExternal(target);
             }
             case "check" -> sync.check(UUID.fromString(id));
             case "sync" -> sync.sync(UUID.fromString(id));
@@ -502,7 +595,8 @@ public final class HtmlDesktop implements AutoCloseable {
             case "previewTask" -> {
                 Path path = resolveTaskPath(id).orElseThrow(() -> new IllegalStateException("未找到该任务的本地文件"));
                 if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹暂不支持直接预览，请点「打开目录」查看");
-                yield preview(context.preview().local(path));
+                lastLocalPreviewPath = path;
+                yield preview(context.preview().local(path), true);
             }
             case "openMineDir" -> {
                 Path path = resolveMinePath(id).orElseThrow(() -> new IllegalStateException("未找到该共享资源的本地路径"));
@@ -511,7 +605,8 @@ public final class HtmlDesktop implements AutoCloseable {
             case "previewMine" -> {
                 Path path = resolveMinePath(id).orElseThrow(() -> new IllegalStateException("未找到该共享资源的本地文件"));
                 if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹暂不支持直接预览，请点「打开目录」查看");
-                yield preview(context.preview().local(path));
+                lastLocalPreviewPath = path;
+                yield preview(context.preview().local(path), true);
             }
             case "publish", "publishFolder", "local" -> {
                 File file;
@@ -525,7 +620,10 @@ public final class HtmlDesktop implements AutoCloseable {
                     file = chooser.showOpenDialog(stage);
                 }
                 if (file == null) yield done(null);
-                if (action.equals("local")) yield preview(context.preview().local(file.toPath()));
+                if (action.equals("local")) {
+                    lastLocalPreviewPath = file.toPath();
+                    yield preview(context.preview().local(file.toPath()), true);
+                }
                 yield shares.publish(file.toPath());
             }
             case "revoke" -> shares.unpublish(UUID.fromString(id));
@@ -571,8 +669,11 @@ public final class HtmlDesktop implements AutoCloseable {
                             return previewPaths;
                         }, Platform::runLater));
             }
-            case "remote" -> preview(context.preview().remote(owner, Objects.requireNonNull(authorized),
-                    previewPaths.get(Integer.parseInt(id))));
+            case "remote" -> {
+                lastLocalPreviewPath = null;
+                yield preview(context.preview().remote(owner, Objects.requireNonNull(authorized),
+                        previewPaths.get(Integer.parseInt(id))), false);
+            }
             default -> throw new IllegalArgumentException("未知操作");
         };
     }
@@ -597,9 +698,30 @@ public final class HtmlDesktop implements AutoCloseable {
         }, database);
     }
 
-    private CompletionStage<?> preview(CompletionStage<PreviewData> data) {
-        return data.thenApply(result -> Map.of("meta", result.meta(), "content",
-                result.meta().kind() == PreviewKind.IMAGE_PNG ? Base64.getEncoder().encodeToString(result.bytes())
+    private CompletionStage<?> openFileExternal(Path raw) {
+        return CompletableFuture.runAsync(() -> {
+            Path target = raw.toAbsolutePath().normalize();
+            if (!Files.isRegularFile(target)) {
+                throw new IllegalStateException("本地文件已不存在或已被移动");
+            }
+            try {
+                if (java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().open(target.toFile());
+                } else {
+                    throw new IllegalStateException("当前桌面环境不支持调用系统程序打开");
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("无法打开文件：" + e.getMessage(), e);
+            }
+        }, database);
+    }
+
+    private CompletionStage<?> preview(CompletionStage<PreviewData> data, boolean local) {
+        return data.thenApply(result -> Map.of(
+                "meta", result.meta(),
+                "canOpenExternal", local,
+                "content", result.meta().kind() == PreviewKind.IMAGE_PNG
+                        ? Base64.getEncoder().encodeToString(result.bytes())
                         : new String(result.bytes(), StandardCharsets.UTF_8)));
     }
 

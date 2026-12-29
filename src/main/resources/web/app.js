@@ -50,6 +50,11 @@ const HISTORY_KINDS = {
   SYNC: "同步"
 };
 
+const HISTORY_DIRS = {
+  RECEIVE: "我收到",
+  SEND: "我发出"
+};
+
 const ICONS = {
   quick: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 2.5L8.2 9.8"/><path d="M15.5 2.5L10.8 15.5L8.2 9.8L2.5 7.2L15.5 2.5Z"/></svg>',
   transfer: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5H14M11 2.8L14 5.5L11 8.2"/><path d="M13.5 12.5H4M7 9.8L4 12.5L7 15.2"/></svg>',
@@ -86,6 +91,7 @@ const EXT_ARCHIVE = new Set(["zip","7z","rar","tar","gz","bz2","xz","jar","war",
 const EXT_PDF = new Set(["pdf","ppt","pptx"]);
 const EXT_DOC = new Set(["md","markdown","txt","doc","docx","xls","xlsx","csv","log","rtf","tex"]);
 const EXT_MEDIA = new Set(["mp4","mkv","mov","avi","webm","mp3","wav","flac","aac","ogg","m4a"]);
+const WRAP_BY_DEFAULT_TYPES = new Set(["docx", "pptx", "xlsx", "txt", "md", "markdown"]);
 
 function fileFingerprint(name, isDirectory = false) {
   if (isDirectory) {
@@ -116,7 +122,6 @@ function fpBadge(fp) {
 
 const pending = new Map();
 const selected = new Set();
-const dismissedTasks = new Set();
 const prevTaskStates = new Map();
 const prevSubStates = new Map();
 let serial = 0;
@@ -130,12 +135,15 @@ let toastTimer = null;
 let searchDebounceTimer = null;
 let sending = false;
 let refreshing = false;
+let historyLoading = false;
 let browseVersion = 0;
 let previewVersion = 0;
 let historyVersion = 0;
 let taskFilter = "ALL";
 let historyFilter = "ALL";
+let historyDirFilter = "ALL";
 let historyCache = [];
+let historyCacheJson = "";
 let resourceTab = "nearby";
 let remoteCache = null;
 let remoteOwnerName = "";
@@ -182,6 +190,13 @@ function friendlyError(err) {
   const raw = String(err?.message ?? err ?? "操作失败，请重试").trim();
   if (!raw) return "操作失败，请重试";
   const lower = raw.toLowerCase();
+  if (lower === "transfer complete") return "传输已完成";
+  if (lower === "peer rejected offer") return "对方已拒绝或超时未确认";
+  if (lower === "cancelled before approval") return "在对方确认前已取消";
+  if (lower === "application closed") return "因软件关闭中断，可点击「继续」恢复传输";
+  if (lower === "paused" || lower === "paused by user") return "任务已暂停";
+  if (lower === "cancelled" || lower === "cancelled by user") return "任务已取消";
+  if (lower === "waiting for peer approval") return "等待对方在弹窗中确认接收";
   if (lower.includes("connection refused")) return "无法连接到对方设备：请确认对方已打开 PeerSpace，且 IP 和端口（默认 45455）正确";
   if (lower.includes("timed out") || lower.includes("sockettimeout")) return "连接或等待响应超时，请检查双方是否在同一局域网或防火墙设置";
   if (lower.includes("noroutetohost") || lower.includes("network is unreachable")) return "目标主机不可达，请确认两台电脑连接在同一个局域网/Wi-Fi 下";
@@ -224,6 +239,11 @@ function primaryLanAddress(s = snapshot) {
   const hosts = Array.isArray(s.localHosts) && s.localHosts.length ? s.localHosts : [];
   const port = s.localPort || 45455;
   return hosts.length ? `${hosts[0]}:${port}` : "";
+}
+
+function primaryAdapterLabel(s = snapshot) {
+  if (!s || !Array.isArray(s.localAdapters) || !s.localAdapters.length) return "";
+  return s.localAdapters[0].label || "";
 }
 
 function stateBadge(stateKey) {
@@ -410,7 +430,7 @@ function renderStagedFiles() {
         <span class="staged-meta mono">${escapeText(meta)}</span>
       </div>
       <div class="staged-actions">
-        ${!isDir ? `<button class="btn btn-ghost btn-icon" data-act="previewStaged" data-id="${escapeText(f.id)}" title="发送前本地预览">${ICONS.eye}</button>` : ""}
+        ${!isDir ? `<button class="btn btn-ghost btn-icon" data-act="previewStaged" data-id="${escapeText(f.id)}" title="发送前预览">${ICONS.eye}</button>` : ""}
         <button class="btn btn-ghost btn-icon" data-act="remove" data-id="${escapeText(f.id)}" title="移除">×</button>
       </div>
     </div>`;
@@ -484,7 +504,7 @@ function setMode(next) {
 function updateTopSubtitle() {
   const sub = $("subtitle");
   const peers = snapshot?.peers || [];
-  const tasks = visibleTasksList(snapshot?.tasks || []);
+  const tasks = snapshot?.tasks || [];
   const subs = snapshot?.subscriptions || [];
   const mine = snapshot?.mine || [];
 
@@ -497,7 +517,7 @@ function updateTopSubtitle() {
     const speed = active.reduce((acc, t) => acc + Number(t.bytesPerSecond || 0), 0);
     sub.textContent = active.length
       ? `${active.length} 个传输中 · ${bytes(speed)}/s`
-      : tasks.length ? `共 ${tasks.length} 项记录` : "队列空闲";
+      : tasks.length ? `包含发送与接收任务 · 共 ${tasks.length} 项` : "发送与接收队列空闲";
   } else if (page === "resource") {
     sub.textContent = resourceTab === "nearby"
       ? (peers.length ? `${peers.length} 台在线设备可浏览` : "等待发现局域网设备")
@@ -510,8 +530,10 @@ function updateTopSubtitle() {
     else if (updates) sub.textContent = `${subs.length} 个订阅 · ${updates} 项有更新`;
     else sub.textContent = `${subs.length} 个订阅`;
   } else if (page === "history") {
-    const filterLabel = historyFilter === "ALL" ? "" : ` · 仅看${HISTORY_KINDS[historyFilter] || historyFilter}`;
-    sub.textContent = (query ? `搜索：“${query}”` : "本机 SQLite 持久化记录") + filterLabel;
+    const parts = [query ? `搜索：“${query}”` : "每 5 秒自动同步本机记录"];
+    if (historyDirFilter !== "ALL") parts.push(HISTORY_DIRS[historyDirFilter] || historyDirFilter);
+    if (historyFilter !== "ALL") parts.push(HISTORY_KINDS[historyFilter] || historyFilter);
+    sub.textContent = parts.join(" · ");
   } else if (page === "settings") {
     sub.textContent = settingsDirty ? "有未保存的修改" : (snapshot?.settings?.deviceName || "本机偏好");
   }
@@ -521,20 +543,6 @@ function renderTopActions() {
   const box = $("topActions");
   if (page === "quick") {
     box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="connectDialog">${ICONS.plus}手动连接</button>`;
-  } else if (page === "transfer") {
-    const allTasks = snapshot?.tasks || [];
-    const finishable = visibleTasksList(allTasks).filter(t => isFinishedTaskState(t.state)).length;
-    const hiddenCount = allTasks.filter(t => dismissedTasks.has(t.id)).length;
-    let html = "";
-    if (finishable > 0) {
-      html += `<button class="btn btn-soft btn-sm" data-act="clearFinishedTasks">清理已结束 (${finishable})</button>`;
-    }
-    if (hiddenCount > 0) {
-      html += `<button class="btn btn-ghost btn-sm" data-act="restoreFinishedTasks">恢复已隐藏 (${hiddenCount})</button>`;
-    }
-    box.innerHTML = html;
-  } else if (page === "resource") {
-    box.innerHTML = `<button class="btn btn-soft btn-sm" data-act="local" title="仅在本机检查文件预览，不会发布或上传">${ICONS.eye}本地预览</button>`;
   } else if (page === "sync") {
     const subs = snapshot?.subscriptions || [];
     box.innerHTML = subs.length
@@ -616,12 +624,8 @@ function checkSettingsDirty() {
   setSettingsDirty(dirty);
 }
 
-function isFinishedTaskState(state) {
-  return ["COMPLETED", "CANCELLED", "REJECTED", "FAILED"].includes(state);
-}
-
-function visibleTasksList(tasks) {
-  return tasks.filter(t => !dismissedTasks.has(t.id));
+function isDeletableTaskState(state) {
+  return ["COMPLETED", "CANCELLED", "REJECTED", "FAILED", "CONFLICT"].includes(state);
 }
 
 function taskBucket(state) {
@@ -630,8 +634,7 @@ function taskBucket(state) {
   return "ISSUE";
 }
 
-function renderTasks(rawTasks, peers) {
-  const tasks = visibleTasksList(rawTasks);
+function renderTasks(tasks, peers) {
   const counts = { ALL: tasks.length, ACTIVE: 0, DONE: 0, ISSUE: 0 };
   let runningCount = 0;
   let totalSpeed = 0;
@@ -663,12 +666,7 @@ function renderTasks(rawTasks, peers) {
   const visible = taskFilter === "ALL" ? sorted : sorted.filter(t => taskBucket(t.state) === taskFilter);
 
   if (!tasks.length) {
-    const hiddenCount = rawTasks.length - tasks.length;
-    if (hiddenCount > 0) {
-      return emptyHtml(ICONS.transfer, "已清理当前传输视图", `共有 ${hiddenCount} 条已结束任务已隐藏，完整记录均保存在「历史记录」中。`,
-        '<button class="btn btn-soft btn-sm" data-act="restoreFinishedTasks">恢复显示</button> <button class="btn btn-primary btn-sm" data-page="quick">前往快速互传</button>');
-    }
-    return emptyHtml(ICONS.transfer, "暂无传输任务", "发送文件、下载共享资源或触发文件夹同步后，进度会实时显示在这里。",
+    return emptyHtml(ICONS.transfer, "暂无传输任务", "你发送给别人或从别人接收/下载的文件任务都会实时显示在这里。",
       '<button class="btn btn-primary btn-sm" data-page="quick">前往快速互传</button>');
   }
   if (!visible.length) {
@@ -696,7 +694,7 @@ function renderTasks(rawTasks, peers) {
     if (["PAUSED", "INTERRUPTED"].includes(t.state)) {
       actions += `<button class="btn btn-accent-soft btn-xs" data-act="RESUME" data-id="${escapeText(t.id)}">继续</button>`;
     }
-    if (!["COMPLETED", "REJECTED", "FAILED", "CANCELLED", "CONFLICT"].includes(t.state)) {
+    if (!isDeletableTaskState(t.state)) {
       actions += `<button class="btn btn-danger-ghost btn-xs" data-act="CANCEL" data-id="${escapeText(t.id)}">取消</button>`;
     }
     if (t.state === "COMPLETED") {
@@ -704,6 +702,9 @@ function renderTasks(rawTasks, peers) {
         actions += `<button class="btn btn-soft btn-xs" data-act="previewTask" data-id="${escapeText(t.id)}">预览</button>`;
       }
       actions += `<button class="btn btn-accent-soft btn-xs" data-act="openTaskDir" data-id="${escapeText(t.id)}">打开目录</button>`;
+    }
+    if (isDeletableTaskState(t.state)) {
+      actions += `<button class="btn btn-danger-ghost btn-xs" data-act="deleteTaskDialog" data-id="${escapeText(t.id)}">删除</button>`;
     }
 
     const savedPct = (t.state === "COMPLETED" && t.totalBytes > 0 && t.doneBytes > t.networkBytes)
@@ -720,6 +721,10 @@ function renderTasks(rawTasks, peers) {
     const noteTone = t.state === "CONFLICT" ? "warn" : (t.state === "FAILED" || t.state === "REJECTED" ? "danger" : "");
     const speedPart = t.state === "RUNNING" ? `<span>速率 <b class="mono">${bytes(t.bytesPerSecond)}/s</b></span>` : "";
     const cardStateCls = isCancelled ? "state-cancelled" : (t.state === "CONFLICT" ? "state-conflict" : (t.state === "FAILED" ? "state-error" : ""));
+
+    const rawMsg = String(t.message || "").trim();
+    const suppressRedundantDoneMsg = t.state === "COMPLETED" && /^transfer complete$/i.test(rawMsg);
+    const displayMsg = (!rawMsg || suppressRedundantDoneMsg) ? "" : friendlyError(rawMsg);
 
     const progressHtml = isCancelled
       ? `<div class="progress-block"><div class="progress-head"><span class="mono">已传 ${bytes(t.doneBytes)} / ${bytes(t.totalBytes)}</span><span class="mono">已取消</span></div></div>`
@@ -761,7 +766,7 @@ function renderTasks(rawTasks, peers) {
 
       ${progressHtml}
 
-      ${t.message ? `<div class="inline-note ${noteTone}"><span>${ICONS.info}</span><span>${escapeText(friendlyError(t.message))}</span></div>` : ""}
+      ${displayMsg ? `<div class="inline-note ${noteTone}"><span>${ICONS.info}</span><span>${escapeText(displayMsg)}</span></div>` : ""}
     </div>`;
   }).join("");
 }
@@ -997,11 +1002,16 @@ function renderSubscriptions(subs, peers) {
 function renderSettingsLanAddrs(s) {
   const box = $("settingsLanAddrs");
   if (!box) return;
-  const hosts = Array.isArray(s.localHosts) && s.localHosts.length ? s.localHosts : ["127.0.0.1"];
   const port = s.localPort || 45455;
-  box.innerHTML = hosts.map(h => {
-    const addr = `${h}:${port}`;
-    return `<button type="button" class="addr-chip" data-act="copyAddr" data-id="${escapeText(addr)}" title="点击复制本机局域网地址">
+  const adapters = Array.isArray(s.localAdapters) && s.localAdapters.length
+    ? s.localAdapters
+    : (Array.isArray(s.localHosts) && s.localHosts.length
+        ? s.localHosts.map(h => ({ label: "局域网", host: h }))
+        : [{ label: "本机", host: "127.0.0.1" }]);
+  box.innerHTML = adapters.map(a => {
+    const addr = `${a.host}:${port}`;
+    return `<button type="button" class="addr-chip" data-act="copyAddr" data-id="${escapeText(addr)}" title="实时检测的本机地址，点击复制">
+      ${a.label ? `<span class="addr-chip-net">${escapeText(a.label)}</span>` : ""}
       <span>${escapeText(addr)}</span>
       <span class="addr-chip-tag">${ICONS.copy}复制</span>
     </button>`;
@@ -1056,7 +1066,6 @@ function updateNavBadges(s) {
 function checkLiveNotifications(s) {
   const isFirstLoad = !snapshot;
 
-  // 1. Newly accepted incoming pure text on receiver side
   if (s.latestText && s.latestText.id) {
     latestReceivedTextObj = s.latestText;
     if (isFirstLoad) {
@@ -1064,16 +1073,15 @@ function checkLiveNotifications(s) {
     } else if (s.latestText.id !== lastSeenTextId) {
       lastSeenTextId = s.latestText.id;
       toast(
-        `已收到来自 ${s.latestText.peerName || "对方设备"} 的文本`,
+        `已收到来自 ${s.latestText.peerName || "对方设备"} 的文本（已存入历史记录）`,
         "ok",
         { label: "一键复制", act: "copyLatestText" },
         { label: "查看全文", act: "readLatestText" }
       );
-      if (page === "history") loadHistory().catch(() => {});
+      if (page === "history") loadHistory({ silent: true }).catch(() => {});
     }
   }
 
-  // 2. Transfer state transitions (completion / rejection / failure)
   for (const t of s.tasks) {
     const prev = prevTaskStates.get(t.id);
     prevTaskStates.set(t.id, t.state);
@@ -1085,7 +1093,7 @@ function checkLiveNotifications(s) {
       } else {
         toast(`已发送完成「${t.name}」`, "ok", page !== "transfer" ? { label: "查看传输", page: "transfer" } : null);
       }
-      if (page === "history") loadHistory().catch(() => {});
+      if (page === "history") loadHistory({ silent: true }).catch(() => {});
     } else if (t.state === "REJECTED") {
       toast(`对方已拒绝或超时未确认「${t.name}」`, "warn", page !== "transfer" ? { label: "查看详情", page: "transfer" } : null);
     } else if (t.state === "FAILED") {
@@ -1093,7 +1101,6 @@ function checkLiveNotifications(s) {
     }
   }
 
-  // 3. Subscription state transitions (new update / local conflict)
   for (const r of s.subscriptions) {
     const prev = prevSubStates.get(r.id);
     prevSubStates.set(r.id, r.state);
@@ -1115,11 +1122,12 @@ function render(s) {
   if (!snapshot) fillSettings(s.settings);
   if (s.localId) {
     const lan = primaryLanAddress(s);
+    const label = primaryAdapterLabel(s);
     $("selfId").textContent = lan || ("ID " + s.localId.slice(0, 8));
-    $("selfCard").title = lan ? `本机地址 ${lan} · 点击打开设置或复制` : "打开本机设置";
+    $("selfCard").title = lan ? `当前${label || "局域网"}地址 ${lan}（实时获取）· 点击打开设置` : "打开本机设置";
     $("settingsLocalId").textContent = s.localId;
   }
-  if (changed("localHosts") || changed("localPort")) {
+  if (changed("localAdapters") || changed("localHosts") || changed("localPort")) {
     renderSettingsLanAddrs(s);
   }
   $("self").textContent = s.settings.deviceName || "本机";
@@ -1148,7 +1156,6 @@ function render(s) {
 
   if (changed("tasks") || changed("peers")) {
     $("tasks").innerHTML = renderTasks(s.tasks, s.peers);
-    if (page === "transfer") renderTopActions();
   }
 
   if (changed("mine")) {
@@ -1219,17 +1226,18 @@ function renderHistoryItems() {
   for (const btn of $("historyFilters").querySelectorAll(".pill")) {
     btn.classList.toggle("active", btn.dataset.id === historyFilter);
   }
+  for (const btn of $("historyDirFilters")?.querySelectorAll(".pill") || []) {
+    btn.classList.toggle("active", btn.dataset.id === historyDirFilter);
+  }
 
   if (!items.length) {
-    const hasFilter = query || historyFilter !== "ALL";
+    const hasFilter = query || historyFilter !== "ALL" || historyDirFilter !== "ALL";
     $("records").innerHTML = emptyHtml(
       ICONS.history,
       hasFilter ? "没有找到匹配的记录" : "暂无历史记录",
-      query
-        ? `未找到包含「${query}」的${historyFilter === "ALL" ? "" : (HISTORY_KINDS[historyFilter] || "")}记录。`
-        : historyFilter !== "ALL"
-          ? `还没有「${HISTORY_KINDS[historyFilter] || historyFilter}」类型的历史记录。`
-          : "完成文件传输、文本发送或文件夹同步后，记录会自动保存在这里。",
+      hasFilter
+        ? "当前筛选或搜索条件下没有找到记录，点击下方可查看全部记录。"
+        : "完成文件传输、文本发送或文件夹同步后，记录会自动保存在这里。",
       hasFilter ? '<button class="btn btn-soft btn-sm" data-act="resetHistoryFilters">查看全部记录</button>' : ""
     );
     return;
@@ -1307,28 +1315,42 @@ function renderHistoryItems() {
   }).join("");
 }
 
-async function loadHistory() {
+async function loadHistory(opts = {}) {
+  const silent = !!opts.silent;
+  if (silent && historyLoading) return;
   const version = ++historyVersion;
-  $("records").innerHTML = loadingHtml("正在查询历史记录…");
+  historyLoading = true;
+  if (!silent) {
+    $("records").innerHTML = loadingHtml("正在查询历史记录…");
+  }
   try {
-    const items = await call("history", { query, offset, kind: historyFilter });
+    const items = await call("history", { query, offset, kind: historyFilter, direction: historyDirFilter });
     if (version !== historyVersion) return;
+    const serialized = JSON.stringify(items);
+    const changed = serialized !== historyCacheJson;
     historyCache = items;
+    historyCacheJson = serialized;
     $("number").textContent = String(1 + offset / 20);
     $("prev").disabled = offset === 0;
     $("next").disabled = items.length <= 20;
     $("clearSearch").hidden = !$("query").value;
     updateTopSubtitle();
-    renderHistoryItems();
+    if (!silent || changed) {
+      renderHistoryItems();
+    }
   } catch (e) {
     if (version !== historyVersion) return;
-    $("records").innerHTML = emptyHtml(ICONS.warn, "历史记录加载失败", friendlyError(e),
-      `<button class="btn btn-soft btn-sm" data-act="refreshHistory">${ICONS.refresh}重试</button>`);
-    throw e;
+    if (!silent) {
+      $("records").innerHTML = emptyHtml(ICONS.warn, "历史记录加载失败", friendlyError(e),
+        `<button class="btn btn-soft btn-sm" data-act="refreshHistory">${ICONS.refresh}重试</button>`);
+      throw e;
+    }
+  } finally {
+    if (version === historyVersion) historyLoading = false;
   }
 }
 
-/* QuickLook Code / Image / Metadata Builders */
+/* QuickLook Code / Document / PDF / Image / Metadata Builders */
 function buildCodeViewer(text) {
   const normalized = String(text ?? "").replaceAll("\r\n", "\n");
   const lines = normalized.split("\n");
@@ -1341,24 +1363,33 @@ function buildCodeViewer(text) {
   return `<div class="ql-code-wrap${previewWrap ? " wrapped" : ""}" id="qlCodeWrap"><div class="ql-lines">${rows}</div></div>`;
 }
 
-function buildPreviewContent(meta, content, origin) {
+function buildPreviewContent(meta, content, origin, canOpenExternal = false) {
   const fp = fileFingerprint(meta.name, false);
+  const typeLower = String(meta.type || "").toLowerCase();
+  const isPdfImage = meta.kind === "IMAGE_PNG" && typeLower === "pdf";
+  const isExtractedDoc = meta.kind === "TEXT_UTF8" && ["docx", "pptx", "xlsx", "zip", "jar"].includes(typeLower);
+
   let tools = "";
   if (meta.kind === "IMAGE_PNG") {
-    tools = `<button class="btn btn-soft btn-xs" id="qlZoomBtn" data-act="togglePreviewZoom">${previewActualSize ? "适应窗口" : "原始尺寸 (1:1)"}</button>`;
+    tools += `<button class="btn btn-soft btn-xs" id="qlZoomBtn" data-act="togglePreviewZoom">${previewActualSize ? "适应窗口" : "原始尺寸 (1:1)"}</button>`;
   } else if (meta.kind === "TEXT_UTF8") {
     const lineCount = String(content ?? "").split(/\r?\n/).length;
-    tools = `<span class="mono" style="color:var(--text-muted)">${lineCount} 行</span>
+    tools += `<span class="mono" style="color:var(--text-muted)">${lineCount} 行</span>
       <button class="btn btn-soft btn-xs" id="qlWrapBtn" data-act="togglePreviewWrap">${previewWrap ? "取消换行" : "自动换行"}</button>`;
+  }
+  if (canOpenExternal) {
+    tools += `<button class="btn btn-accent-soft btn-xs" data-act="openPreviewFile">用系统程序打开</button>`;
   }
 
   const bar = `<div class="ql-bar">
     <div class="ql-meta">
       ${fpBadge(fp)}
       <span class="tag">${escapeText(origin)}</span>
+      ${isPdfImage ? '<span class="tag">PDF 首页渲染</span>' : ""}
+      ${isExtractedDoc ? '<span class="tag">文档内容提取</span>' : ""}
       <span class="mono">${bytes(meta.size)}</span>
       <span>修改于 <span class="mono">${formatTime(meta.modifiedAt)}</span></span>
-      ${meta.truncated ? '<span class="badge badge-warn">已截断（上限 64 KiB）</span>' : ""}
+      ${meta.truncated ? '<span class="badge badge-warn">内容已截断（上限 64 KiB）</span>' : ""}
     </div>
     <div class="ql-tools">${tools}</div>
   </div>`;
@@ -1366,7 +1397,7 @@ function buildPreviewContent(meta, content, origin) {
   let body = "";
   if (meta.kind === "IMAGE_PNG") {
     body = `<div class="ql-img-stage${previewActualSize ? " actual" : ""}" id="qlImgStage">
-      <img id="qlImg" alt="图片预览" data-act="togglePreviewZoom" src="data:image/png;base64,${content}" title="点击切换适应窗口 / 原始尺寸">
+      <img id="qlImg" alt="文件预览" data-act="togglePreviewZoom" src="data:image/png;base64,${content}" title="点击切换适应窗口 / 原始尺寸">
     </div>`;
   } else if (meta.kind === "TEXT_UTF8") {
     body = buildCodeViewer(content);
@@ -1374,7 +1405,8 @@ function buildPreviewContent(meta, content, origin) {
     body = `<div class="meta-only-card">
       <div class="empty-icon" style="margin:0 auto">${fp.icon}</div>
       <h4>仅显示文件元数据</h4>
-      <p>当前格式暂不支持内容预览（支持 PNG/JPG 图片与 UTF-8 文本/代码），可下载后使用系统程序打开。</p>
+      <p>支持直接预览 PNG/JPG/GIF/BMP 图片、PDF 首页、Word/PPT/Excel 文档、ZIP/JAR 压缩包及常见文本代码；其他格式请下载后使用系统程序打开。</p>
+      ${canOpenExternal ? '<div style="margin-top:14px"><button class="btn btn-primary btn-sm" data-act="openPreviewFile">用系统默认程序打开</button></div>' : ""}
     </div>`;
   }
   return bar + body;
@@ -1397,11 +1429,12 @@ async function preview(action, id) {
     throw e;
   }
   if (!data || version !== previewVersion) return;
-  const { meta, content } = data;
+  const { meta, content, canOpenExternal } = data;
+  previewWrap = WRAP_BY_DEFAULT_TYPES.has(String(meta.type || "").toLowerCase());
   const origin = action === "remote"
     ? "远程 · " + (remoteOwnerName || $("owners").selectedOptions[0]?.textContent || "对端设备")
     : "本地文件";
-  const html = buildPreviewContent(meta, content, origin);
+  const html = buildPreviewContent(meta, content, origin, !!canOpenExternal);
   if (action === "remote") {
     if ($("preview")) $("preview").innerHTML = html;
   } else {
@@ -1442,7 +1475,6 @@ async function send() {
   const okCount = jobs.length - failed.length - refused;
 
   if (!isText && okCount > 0) {
-    // Auto-clear files that succeeded for every target peer to prevent accidental re-sending
     const failedFileIds = new Set();
     results.forEach((res, idx) => {
       if (res.status === "rejected" && jobMeta[idx].fileId) failedFileIds.add(jobMeta[idx].fileId);
@@ -1468,11 +1500,12 @@ async function send() {
 
 function openConnectDialog() {
   const lan = primaryLanAddress();
+  const label = primaryAdapterLabel();
   const recent = loadRecentHosts();
   const selfBanner = lan
     ? `<div class="self-addr-banner">
          <div class="self-addr-meta">
-           <small>本机局域网地址（可发给对方用于反向直连）</small>
+           <small>本机当前${label ? ` ${escapeText(label)} ` : "局域网"}地址（实时检测，可发给对方反向直连）</small>
            <strong class="mono">${escapeText(lan)}</strong>
          </div>
          <button type="button" class="btn btn-soft btn-xs" data-act="copyAddr" data-id="${escapeText(lan)}">${ICONS.copy}复制</button>
@@ -1584,32 +1617,32 @@ function openConflictGuide(subId) {
 
 function openHelpDialog() {
   const lan = primaryLanAddress();
+  const label = primaryAdapterLabel();
   dialog(
-    "PeerSpace 使用指南与快捷键",
+    "PeerSpace 使用指南",
     `<div class="help-grid">
       <div class="help-card">
         <h4>1. 找不到附近设备怎么办？</h4>
-        <p>请确认两台电脑连在同一个 Wi-Fi 或局域网内。如果教室/校园网屏蔽了 UDP 广播，点击右上角「手动连接」，输入对方本机地址${lan ? `（你的本机地址是 <code class="mono">${escapeText(lan)}</code>）` : ""}即可直连。</p>
+        <p>请确认两台电脑连在同一个 Wi-Fi / 校园网或手机热点下。若网络屏蔽了 UDP 广播，点击右上角「手动连接」，输入对方本机地址${lan ? `（你当前${label ? ` ${escapeText(label)} ` : ""}实时地址为 <code class="mono">${escapeText(lan)}</code>）` : ""}即可直连。</p>
       </div>
       <div class="help-card">
-        <h4>2. 为什么每次都要弹窗确认？</h4>
-        <p>为保障隐私安全，接收文件、纯文本、下载共享、远程预览和订阅均需对方点击「允许」（60 秒未点自动拒绝），且共享列表绝不暴露真实硬盘路径。</p>
+        <h4>2. 收到文件和纯文本去哪找？</h4>
+        <p>收到的文件存在「设置 → 默认下载目录」，收到的纯文本保存在本机数据库中；在「历史记录」里切换「我收到」和「文件 / 文本」即可随时预览、打开目录或一键复制。</p>
       </div>
       <div class="help-card">
-        <h4>3. 断点续传与增量同步</h4>
-        <p>大文件按 1 MB 分块并做 SHA-256 校验，断网或重启后可续传已完好块；订阅文件夹只下载变化的数据块，本地改过的文件会被保护绝不覆盖。</p>
+        <h4>3. 传输中心与增量同步</h4>
+        <p>「传输中心」统一管理你发给别人和从别人接收的文件任务，支持暂停/继续/取消与断点续传；「我的订阅」仅同步变化的数据块，本地改过的文件会被保护绝不覆盖。</p>
       </div>
       <div class="help-card">
-        <h4>4. 常用快捷键与拖拽</h4>
-        <p>直接把文件或文件夹拖进窗口即可快速发送（在「我的发布」拖入还能选择直接发布）。</p>
+        <h4>4. 快捷操作与安全机制</h4>
+        <p>直接拖入文件/文件夹即可发送或发布；接收、下载、预览和订阅均需对方弹窗点「允许」（60 秒超时自动拒绝）。</p>
         <div class="shortcut-list">
-          <span class="shortcut-item"><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> 发送纯文本</span>
-          <span class="shortcut-item"><span class="kbd">Esc</span> 关闭弹窗</span>
+          <span class="shortcut-item"><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> 快速发送纯文本</span>
         </div>
       </div>
     </div>
     <div class="modal-foot">
-      ${lan ? `<button class="btn btn-soft" data-act="copyAddr" data-id="${escapeText(lan)}">${ICONS.copy}复制本机地址</button>` : ""}
+      ${lan ? `<button class="btn btn-soft" data-act="copyAddr" data-id="${escapeText(lan)}">${ICONS.copy}复制本机实时地址</button>` : ""}
       <button class="btn btn-primary" data-act="close">知道了</button>
     </div>`,
     { size: "wide", sub: "局域网零服务器点对点文件共享与文件夹增量同步" }
@@ -1634,6 +1667,11 @@ async function act(action, id) {
       return toast(ok ? `已复制地址：${id}` : "复制失败", ok ? "ok" : "error");
     }
 
+    case "openPreviewFile": {
+      await call("openPreviewFile");
+      return;
+    }
+
     case "copyLatestText": {
       if (!latestReceivedTextObj?.text) return;
       const ok = await call("copyPlain", { text: latestReceivedTextObj.text });
@@ -1646,6 +1684,7 @@ async function act(action, id) {
       hideToast();
       const text = latestReceivedTextObj.text;
       const lineCount = text.split(/\r?\n/).length;
+      previewWrap = true;
       return dialog("刚收到的纯文本",
         `<div class="ql-bar">
           <div class="ql-meta"><span class="tag">来自 ${escapeText(latestReceivedTextObj.peerName || "对方设备")}</span><span class="mono">${bytes(new Blob([text]).size)}</span><span class="mono">${lineCount} 行</span></div>
@@ -1814,24 +1853,6 @@ async function act(action, id) {
       if (snapshot) $("tasks").innerHTML = renderTasks(snapshot.tasks, snapshot.peers);
       return;
 
-    case "clearFinishedTasks": {
-      const finished = visibleTasksList(snapshot?.tasks || []).filter(t => isFinishedTaskState(t.state));
-      finished.forEach(t => dismissedTasks.add(t.id));
-      if (snapshot) $("tasks").innerHTML = renderTasks(snapshot.tasks, snapshot.peers);
-      renderTopActions();
-      updateTopSubtitle();
-      toast(`已隐藏 ${finished.length} 条已结束任务（历史记录中仍完整保留）`, "ok", { label: "撤销", act: "restoreFinishedTasks" });
-      return;
-    }
-
-    case "restoreFinishedTasks":
-      dismissedTasks.clear();
-      hideToast();
-      if (snapshot) $("tasks").innerHTML = renderTasks(snapshot.tasks, snapshot.peers);
-      renderTopActions();
-      updateTopSubtitle();
-      return;
-
     case "PAUSE":
     case "RESUME":
       await call("control", { id, control: action });
@@ -1855,6 +1876,26 @@ async function act(action, id) {
       await call("control", { id, control: "CANCEL" });
       closeDialog();
       toast("已取消传输任务", "ok");
+      break;
+
+    case "deleteTaskDialog": {
+      const task = (snapshot?.tasks || []).find(t => t.id === id);
+      return dialog(
+        "确认永久删除该传输记录？",
+        `<p style="margin:0;color:var(--text-secondary);line-height:1.6">确定将 <strong>${escapeText(task?.name || "该任务")}</strong> 从「传输中心」永久删除吗？</p>
+         <p class="modal-note warn">此操作不可撤销；仅删除传输中心里的任务记录，不会删除你硬盘上的文件，也不会删除「历史记录」里的总账本。</p>
+         <div class="modal-foot">
+           <button class="btn btn-ghost" data-act="close">取消</button>
+           <button class="btn btn-danger" data-act="confirmDeleteTask" data-id="${escapeText(id)}">永久删除</button>
+         </div>`,
+        { size: "sm" }
+      );
+    }
+
+    case "confirmDeleteTask":
+      await call("deleteTask", { id });
+      closeDialog();
+      toast("已永久删除该传输记录", "ok");
       break;
 
     case "directory": {
@@ -1946,6 +1987,7 @@ async function act(action, id) {
       offset = 0;
       query = "";
       historyFilter = "ALL";
+      historyDirFilter = "ALL";
       return loadHistory();
 
     case "refreshHistory":
@@ -1953,6 +1995,11 @@ async function act(action, id) {
 
     case "historyFilter":
       historyFilter = id || "ALL";
+      offset = 0;
+      return loadHistory();
+
+    case "historyDir":
+      historyDirFilter = id || "ALL";
       offset = 0;
       return loadHistory();
 
@@ -1965,6 +2012,7 @@ async function act(action, id) {
       const rec = $("record-" + id);
       const text = rec ? rec.textContent : "";
       const lineCount = text.split(/\r?\n/).length;
+      previewWrap = true;
       return dialog("历史文本内容",
         `<div class="ql-bar">
           <div class="ql-meta"><span class="tag">纯文本</span><span class="mono">${bytes(new Blob([text]).size)}</span><span class="mono">${lineCount} 行</span></div>
@@ -1980,7 +2028,6 @@ async function act(action, id) {
     }
 
     case "past":
-    case "local":
     case "remote":
     case "previewStaged":
     case "previewTask":
@@ -2171,9 +2218,9 @@ function boot() {
 
     const managed = new Set(["send", "prev", "next", "resetSettings", "browseBtn"]);
     const instant = new Set([
-      "taskFilter", "historyFilter", "setCount", "pickPreviewFile", "dismissToast",
+      "taskFilter", "historyFilter", "historyDir", "setCount", "pickPreviewFile", "dismissToast",
       "togglePreviewZoom", "togglePreviewWrap", "fillRecentHost", "helpDialog",
-      "connectDialog", "subscribeDialog", "conflictGuide", "clearFinishedTasks", "restoreFinishedTasks"
+      "connectDialog", "subscribeDialog", "conflictGuide", "deleteTaskDialog"
     ]);
     const shouldLock = !managed.has(b.id) && !instant.has(b.dataset.act);
     if (shouldLock) b.disabled = true;
@@ -2230,7 +2277,6 @@ function boot() {
 
   document.onkeydown = e => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Escape" && !$("shade").hidden) closeDialog();
     if (e.key === "Enter" && e.target.id === "query") {
       e.preventDefault();
       document.querySelector('[data-act="search"]')?.click();
@@ -2250,4 +2296,9 @@ function boot() {
   openPage("quick");
   refresh();
   setInterval(refresh, 900);
+  setInterval(() => {
+    if (page === "history" && $("shade").hidden) {
+      loadHistory({ silent: true }).catch(() => {});
+    }
+  }, 5000);
 }
