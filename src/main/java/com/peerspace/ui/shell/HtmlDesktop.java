@@ -26,6 +26,7 @@ import java.util.concurrent.*;
 /** Only the bundled document can issue commands. Never expose Java objects to script. */
 public final class HtmlDesktop implements AutoCloseable {
     private static final String DELETED_TASKS_NS = "ui.deletedTasks";
+    private static final String DELETED_HISTORY_NS = "ui.deletedHistory";
     private static final EnumSet<TransferState> ACTIVE_CLOSE_STATES = EnumSet.of(
             TransferState.WAITING_APPROVAL, TransferState.QUEUED, TransferState.RUNNING,
             TransferState.VERIFYING, TransferState.PAUSED);
@@ -46,6 +47,7 @@ public final class HtmlDesktop implements AutoCloseable {
             (JsonSerializer<Path>) (value, type, ctx) -> new JsonPrimitive(value.toString())).create();
     private final Map<UUID, Path> files = new LinkedHashMap<>();
     private final Set<String> deletedTaskIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> deletedHistoryKeys = ConcurrentHashMap.newKeySet();
     private final ExecutorService database = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16), r -> {
                 Thread t = new Thread(r, "desktop-history");
@@ -72,6 +74,9 @@ public final class HtmlDesktop implements AutoCloseable {
         try {
             for (var entry : context.store().list(DELETED_TASKS_NS)) {
                 deletedTaskIds.add(entry.key());
+            }
+            for (var entry : context.store().list(DELETED_HISTORY_NS)) {
+                deletedHistoryKeys.add(entry.key());
             }
         } catch (RuntimeException ignored) {}
     }
@@ -338,6 +343,7 @@ public final class HtmlDesktop implements AutoCloseable {
     private Map<String, Object> latestReceivedText() {
         try {
             for (var item : context.store().searchHistory("", 12, 0)) {
+                if (deletedHistoryKeys.contains(historyKey(item))) continue;
                 if (item.kind() == HistoryKind.TEXT && item.direction() == Direction.RECEIVE
                         && "ACCEPTED".equals(item.state()) && item.text() != null) {
                     return Map.of(
@@ -392,7 +398,7 @@ public final class HtmlDesktop implements AutoCloseable {
     private List<HistoryItem> searchHistoryFiltered(String q, String kind, String direction, int offset) {
         boolean allKind = kind == null || kind.isBlank() || "ALL".equals(kind);
         boolean allDir = direction == null || direction.isBlank() || "ALL".equals(direction);
-        if (allKind && allDir) {
+        if (allKind && allDir && deletedHistoryKeys.isEmpty()) {
             return context.store().searchHistory(q, 21, offset);
         }
         HistoryKind targetKind = allKind ? null : HistoryKind.valueOf(kind);
@@ -406,6 +412,7 @@ public final class HtmlDesktop implements AutoCloseable {
             var page = context.store().searchHistory(q, batch, rawOffset);
             if (page.isEmpty()) break;
             for (var item : page) {
+                if (deletedHistoryKeys.contains(historyKey(item))) continue;
                 if ((targetKind == null || item.kind() == targetKind)
                         && (targetDir == null || item.direction() == targetDir)) {
                     if (skipped < offset) skipped++;
@@ -544,6 +551,13 @@ public final class HtmlDesktop implements AutoCloseable {
                             return result.getValue();
                         }, Platform::runLater);
             }
+            case "deleteHistory" -> {
+                if (id.isBlank()) throw new IllegalArgumentException("无效的历史记录标识");
+                yield CompletableFuture.runAsync(() -> {
+                    deletedHistoryKeys.add(id);
+                    context.store().put(DELETED_HISTORY_NS, id, "1");
+                }, database);
+            }
             case "copy", "past" -> {
                 var item = history.stream().filter(h -> historyKey(h).equals(id)).findFirst().orElseThrow();
                 if (action.equals("past")) {
@@ -612,15 +626,21 @@ public final class HtmlDesktop implements AutoCloseable {
             }
             case "revoke" -> shares.unpublish(UUID.fromString(id));
             case "browse" -> {
+                boolean silent = args.has("silent") && args.get("silent").getAsBoolean();
                 int version = ++browseVersion;
-                inspectVersion++;
-                authorized = null;
-                inspectedManifest = null;
-                inspectedOwner = null;
-                remote = List.of();
-                owner = peer(id);
-                yield shares.browse(owner).thenApplyAsync(list -> {
-                    if (version == browseVersion) remote = list;
+                Peer target = peer(id);
+                owner = target;
+                if (!silent) {
+                    inspectVersion++;
+                    authorized = null;
+                    inspectedManifest = null;
+                    inspectedOwner = null;
+                    remote = List.of();
+                }
+                yield shares.browse(target).thenApplyAsync(list -> {
+                    if (version == browseVersion && owner != null && owner.id().equals(target.id())) {
+                        remote = list;
+                    }
                     return list;
                 }, Platform::runLater);
             }

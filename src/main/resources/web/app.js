@@ -145,8 +145,10 @@ let historyCache = [];
 let historyCacheJson = "";
 let resourceTab = "nearby";
 let remoteCache = null;
+let remoteCacheJson = "";
 let remoteOwnerName = "";
 let browsing = false;
+let inspecting = false;
 let settingsDirty = false;
 let previewWrap = true;
 let pickerData = null;
@@ -467,7 +469,7 @@ function summary() {
       ? "已超出 64 KiB 上限，请分段发送"
       : textEmpty
         ? `已选 ${count} 台设备 · 请输入纯文本`
-        : `已选 ${count} 台设备 · Ctrl + Enter 发送`;
+        : `已选 ${count} 台设备 · 点击右侧「发送文本」`;
   }
 
   const sendBtn = $("send");
@@ -523,7 +525,7 @@ function updateTopSubtitle() {
       : tasks.length ? `包含发送与接收任务 · 共 ${tasks.length} 项` : "发送与接收队列空闲";
   } else if (page === "resource") {
     sub.textContent = resourceTab === "nearby"
-      ? (peers.length ? `${peers.length} 台在线设备可浏览` : "等待发现局域网设备")
+      ? (peers.length ? `${peers.length} 台在线设备可浏览 · 每 5 秒自动刷新` : "等待发现局域网设备")
       : `本机已发布 ${mine.length} 项`;
   } else if (page === "sync") {
     const conflicts = subs.filter(r => r.state === "CONFLICT").length;
@@ -585,8 +587,8 @@ function openPage(next, force = false) {
   renderTopActions();
   if (next === "history") loadHistory().catch(report);
   if (next === "settings" && snapshot && !settingsDirty) fillSettings(snapshot.settings);
-  if (next === "resource" && resourceTab === "nearby" && remoteCache === null && $("owners").value) {
-    act("browse").catch(report);
+  if (next === "resource" && resourceTab === "nearby" && $("owners").value) {
+    browseRemote({ silent: remoteCache !== null }).catch(remoteCache === null ? report : () => {});
   }
   $("content").scrollTop = 0;
 }
@@ -1125,6 +1127,7 @@ function render(s) {
   checkLiveNotifications(s);
 
   if (!snapshot) fillSettings(s.settings);
+  else if (changed("settings") && !settingsDirty) fillSettings(s.settings);
   if (s.localId) {
     const lan = primaryLanAddress(s);
     const label = primaryAdapterLabel(s);
@@ -1228,7 +1231,52 @@ function resetBrowse() {
   browseVersion++;
   browsing = false;
   remoteCache = null;
+  remoteCacheJson = "";
   renderRemoteList();
+}
+
+async function browseRemote(opts = {}) {
+  const silent = !!opts.silent;
+  const ownerId = $("owners").value;
+  if (!ownerId) {
+    if (!silent) throw Error("请先连接或等待发现局域网设备");
+    return;
+  }
+  if (silent && (browsing || inspecting || !$("shade").hidden || page !== "resource" || resourceTab !== "nearby")) {
+    return;
+  }
+  const peerObj = snapshot?.peers.find(p => p.id === ownerId);
+  remoteOwnerName = peerObj ? peerObj.name : "";
+  if (!silent) {
+    renderOwnerChips(snapshot?.peers || [], ownerId);
+  }
+
+  const version = ++browseVersion;
+  if (!silent) {
+    browsing = true;
+    renderRemoteList();
+  }
+  try {
+    const list = await call("browse", { id: ownerId, silent });
+    if (version !== browseVersion) return;
+    const serialized = JSON.stringify(list);
+    const changed = remoteCache === null || serialized !== remoteCacheJson;
+    if (!silent) browsing = false;
+    remoteCache = list;
+    remoteCacheJson = serialized;
+    if (!silent || changed) {
+      renderRemoteList();
+    }
+  } catch (e) {
+    if (version !== browseVersion) return;
+    if (!silent) {
+      browsing = false;
+      remoteCache = null;
+      remoteCacheJson = "";
+      renderRemoteList();
+      throw e;
+    }
+  }
 }
 
 function renderHistoryItems() {
@@ -1285,6 +1333,7 @@ function renderHistoryItems() {
         actions += `<button class="btn btn-ghost btn-xs" data-act="openHistoryDir" data-id="${escapeText(r.key)}">打开目录</button>`;
       }
     }
+    actions += `<button class="btn btn-danger-ghost btn-xs" data-act="deleteHistoryDialog" data-id="${escapeText(r.key)}">删除</button>`;
 
     const sizeMeta = kind !== "TEXT"
       ? `<span class="meta-item mono">${bytes(r.totalBytes)} · 网络 ${bytes(r.networkBytes)}</span>`
@@ -1840,18 +1889,15 @@ function openHelpDialog() {
       </div>
       <div class="help-card">
         <h4>2. 收到文件和纯文本去哪找？</h4>
-        <p>收到的文件存在「设置 → 默认下载目录」，收到的纯文本保存在本机数据库中；在「历史记录」里切换「我收到」和「文件 / 文本」即可随时预览、打开目录或一键复制。</p>
+        <p>收到的文件存在「设置 → 默认下载目录」，收到的纯文本保存在本机数据库中；在「历史记录」里切换「我收到」和「文件 / 文本」即可随时查看全文、打开文件/目录、一键复制或删除记录。</p>
       </div>
       <div class="help-card">
         <h4>3. 下载指定、下载全部与订阅的区别</h4>
         <p>「下载指定」可浏览共享文件夹目录并自由勾选想下的文件（一次性）；「下载全部」一次性下完整个文件夹；「下载全部并订阅」则会持续追踪对方变化，增量同步最新内容且保护你本地的修改。</p>
       </div>
       <div class="help-card">
-        <h4>4. 快捷操作与安全机制</h4>
-        <p>直接拖入文件/文件夹即可发送或发布；接收、下载、预览和订阅均需对方弹窗点「允许」（60 秒超时自动拒绝）。</p>
-        <div class="shortcut-list">
-          <span class="shortcut-item"><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> 快速发送纯文本</span>
-        </div>
+        <h4>4. 拖拽发送与安全确认</h4>
+        <p>直接将文件或文件夹拖入窗口即可快速发送或发布；接收文件/文本、下载共享资源和订阅均需对方在弹窗中点击「允许」（60 秒超时自动拒绝）。</p>
       </div>
     </div>
     <div class="modal-foot">
@@ -2248,6 +2294,36 @@ async function act(action, id) {
       offset = 0;
       return loadHistory();
 
+    case "deleteHistoryDialog": {
+      const rec = historyCache.find(h => h.key === id);
+      const isText = rec?.text != null;
+      return dialog(
+        "确认永久删除该历史记录？",
+        `<p style="margin:0;color:var(--text-secondary);line-height:1.6">确定将 <strong>${escapeText(rec?.title || "该记录")}</strong> 从「历史记录」中永久删除吗？</p>
+         <p class="modal-note warn">${isText
+           ? "此操作不可撤销；删除后该条纯文本内容将无法在历史记录中找回。"
+           : "此操作不可撤销；仅删除软件里的历史记录，不会删除你硬盘上的文件。"}</p>
+         <div class="modal-foot">
+           <button class="btn btn-ghost" data-act="close">取消</button>
+           <button class="btn btn-danger" data-act="confirmDeleteHistory" data-id="${escapeText(id)}">永久删除</button>
+         </div>`,
+        { size: "sm" }
+      );
+    }
+
+    case "confirmDeleteHistory": {
+      const visibleCount = historyCache.slice(0, 20).length;
+      await call("deleteHistory", { id });
+      closeDialog();
+      if (offset > 0 && visibleCount <= 1) {
+        offset = Math.max(0, offset - 20);
+      }
+      historyCacheJson = "";
+      toast("已永久删除该历史记录", "ok");
+      await loadHistory({ silent: true });
+      break;
+    }
+
     case "copy": {
       const ok = await call("copy", { id });
       return toast(ok ? "文本已复制到剪贴板" : "复制失败", ok ? "ok" : "error");
@@ -2336,8 +2412,8 @@ async function act(action, id) {
       $("browseTab").classList.toggle("active", resourceTab === "nearby");
       $("mineTab").classList.toggle("active", resourceTab === "mine");
       updateTopSubtitle();
-      if (resourceTab === "nearby" && remoteCache === null && $("owners").value) {
-        return act("browse");
+      if (resourceTab === "nearby" && $("owners").value) {
+        return browseRemote({ silent: remoteCache !== null });
       }
       return;
 
@@ -2353,31 +2429,8 @@ async function act(action, id) {
       }
       return act("browse");
 
-    case "browse": {
-      const ownerId = $("owners").value;
-      if (!ownerId) throw Error("请先连接或等待发现局域网设备");
-      const peerObj = snapshot?.peers.find(p => p.id === ownerId);
-      remoteOwnerName = peerObj ? peerObj.name : "";
-      renderOwnerChips(snapshot?.peers || [], ownerId);
-
-      const version = ++browseVersion;
-      browsing = true;
-      renderRemoteList();
-      try {
-        const list = await call("browse", { id: ownerId });
-        if (version !== browseVersion) return;
-        browsing = false;
-        remoteCache = list;
-        renderRemoteList();
-      } catch (e) {
-        if (version !== browseVersion) return;
-        browsing = false;
-        remoteCache = null;
-        renderRemoteList();
-        throw e;
-      }
-      return;
-    }
+    case "browse":
+      return browseRemote({ silent: false });
 
     case "download":
       toast("已发送下载申请，等待对方在弹窗中确认…", "info");
@@ -2391,8 +2444,14 @@ async function act(action, id) {
     case "inspect": {
       const version = ++inspectVersion;
       const browser = browseVersion;
+      inspecting = true;
       toast("已发送目录浏览授权申请，等待对方在弹窗中确认…", "info");
-      const data = await call("inspect", { id });
+      let data;
+      try {
+        data = await call("inspect", { id });
+      } finally {
+        inspecting = false;
+      }
       if (version !== inspectVersion || browser !== browseVersion || page !== "resource" || resourceTab !== "nearby") return;
       hideToast();
       if (!data?.files?.length) return toast("该共享文件夹为空，没有可下载的文件", "warn");
@@ -2439,7 +2498,7 @@ function boot() {
       "taskFilter", "historyFilter", "historyDir", "setCount", "dismissToast",
       "togglePreviewWrap", "fillRecentHost", "helpDialog", "pickerToggleAll",
       "pickerToggleExpand", "togglePickerDir",
-      "connectDialog", "subscribeDialog", "conflictGuide", "deleteTaskDialog"
+      "connectDialog", "subscribeDialog", "conflictGuide", "deleteTaskDialog", "deleteHistoryDialog"
     ]);
     const shouldLock = !managed.has(b.id) && !instant.has(b.dataset.act);
     if (shouldLock) b.disabled = true;
@@ -2500,10 +2559,6 @@ function boot() {
       e.preventDefault();
       document.querySelector('[data-act="search"]')?.click();
     }
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.id === "message" && !$("send").disabled) {
-      e.preventDefault();
-      $("send")?.click();
-    }
     if (e.key === "Enter" && (e.target.id === "host" || e.target.id === "port")) {
       e.preventDefault();
       $("dialog")?.querySelector('[data-act="connect"]')?.click();
@@ -2516,8 +2571,12 @@ function boot() {
   refresh();
   setInterval(refresh, 900);
   setInterval(() => {
-    if (page === "history" && $("shade").hidden) {
+    if (!$("shade").hidden) return;
+    if (page === "history") {
       loadHistory({ silent: true }).catch(() => {});
+    } else if (page === "resource" && resourceTab === "nearby") {
+      browseRemote({ silent: true }).catch(() => {});
     }
+    refresh();
   }, 5000);
 }
