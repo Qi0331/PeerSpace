@@ -150,6 +150,9 @@ let browsing = false;
 let settingsDirty = false;
 let previewWrap = true;
 let pickerData = null;
+let pickerTree = null;
+let pickerDirMap = new Map();
+let pickerExpanded = new Set();
 let pickerSelected = new Set();
 let pickerQuery = "";
 let pendingNavTarget = null;
@@ -1211,6 +1214,9 @@ function closeDialog() {
   inspectVersion++;
   pendingSubscribeId = null;
   pickerData = null;
+  pickerTree = null;
+  pickerDirMap.clear();
+  pickerExpanded.clear();
   pickerSelected.clear();
   pickerQuery = "";
   $("shade").hidden = true;
@@ -1368,16 +1374,101 @@ function buildCodeViewer(text) {
   return `<div class="ql-code-wrap${previewWrap ? " wrapped" : ""}" id="qlCodeWrap"><div class="ql-lines">${rows}</div></div>`;
 }
 
-function filteredPickerFiles() {
-  if (!pickerData?.files) return [];
+const NATURAL_COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+function buildPickerTree(files, rootName) {
+  const dirMap = new Map();
+  const makeDir = (path, name) => ({ path, name, dirsMap: new Map(), dirs: [], files: [], allPaths: [], totalSize: 0 });
+  const root = makeDir("", rootName || "文件夹");
+
+  for (const f of files) {
+    const parts = String(f.path || "").split("/").filter(Boolean);
+    if (!parts.length) continue;
+    const leaf = parts[parts.length - 1];
+    let cur = root;
+    let prefix = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+      let next = cur.dirsMap.get(parts[i]);
+      if (!next) {
+        next = makeDir(prefix, parts[i]);
+        cur.dirsMap.set(parts[i], next);
+        dirMap.set(prefix, next);
+      }
+      cur = next;
+    }
+    cur.files.push({ ...f, name: leaf });
+  }
+
+  const finalize = node => {
+    node.dirs = [...node.dirsMap.values()].sort((a, b) => NATURAL_COLLATOR.compare(a.name, b.name));
+    node.files.sort((a, b) => NATURAL_COLLATOR.compare(a.name, b.name));
+    const paths = [];
+    let size = 0;
+    for (const d of node.dirs) {
+      finalize(d);
+      for (const p of d.allPaths) paths.push(p);
+      size += d.totalSize;
+    }
+    for (const f of node.files) {
+      paths.push(f.path);
+      size += Number(f.size || 0);
+    }
+    node.allPaths = paths;
+    node.totalSize = size;
+  };
+  finalize(root);
+  return { root, dirMap };
+}
+
+function filterPickerTree(node, q) {
+  if (!q) return node;
+  const selfMatch = node.path && node.name.toLowerCase().includes(q);
+  if (selfMatch) return node;
+  const matchedDirs = [];
+  for (const d of node.dirs) {
+    const sub = filterPickerTree(d, q);
+    if (sub) matchedDirs.push(sub);
+  }
+  const matchedFiles = node.files.filter(f => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
+  if (!matchedDirs.length && !matchedFiles.length) return null;
+  const allPaths = [];
+  let totalSize = 0;
+  for (const d of matchedDirs) {
+    for (const p of d.allPaths) allPaths.push(p);
+    totalSize += d.totalSize;
+  }
+  for (const f of matchedFiles) {
+    allPaths.push(f.path);
+    totalSize += Number(f.size || 0);
+  }
+  return { ...node, dirs: matchedDirs, files: matchedFiles, allPaths, totalSize };
+}
+
+function activePickerTree() {
+  if (!pickerTree) return null;
   const q = pickerQuery.trim().toLowerCase();
-  if (!q) return pickerData.files;
-  return pickerData.files.filter(f => f.path.toLowerCase().includes(q));
+  return q ? filterPickerTree(pickerTree, q) : pickerTree;
+}
+
+function visibleDirTargetPaths(dirPath) {
+  const active = activePickerTree();
+  if (!active) return [];
+  const findDir = node => {
+    if (node.path === dirPath) return node.allPaths;
+    for (const d of node.dirs) {
+      const found = findDir(d);
+      if (found) return found;
+    }
+    return null;
+  };
+  return findDir(active) || (pickerDirMap.get(dirPath)?.allPaths || []);
 }
 
 function updatePickerChrome() {
   if (!pickerData) return;
-  const visible = filteredPickerFiles();
+  const active = activePickerTree();
+  const visiblePaths = active ? active.allPaths : [];
   let selectedBytes = 0;
   for (const f of pickerData.files) {
     if (pickerSelected.has(f.path)) selectedBytes += Number(f.size || 0);
@@ -1390,9 +1481,19 @@ function updatePickerChrome() {
 
   const toggleBtn = $("pickerToggleAll");
   if (toggleBtn) {
-    const allVisibleSelected = visible.length > 0 && visible.every(f => pickerSelected.has(f.path));
+    const allVisibleSelected = visiblePaths.length > 0 && visiblePaths.every(p => pickerSelected.has(p));
     toggleBtn.textContent = allVisibleSelected ? "取消全选" : (pickerQuery.trim() ? "全选筛选结果" : "全选");
-    toggleBtn.disabled = visible.length === 0;
+    toggleBtn.disabled = visiblePaths.length === 0;
+  }
+
+  const expandBtn = $("pickerToggleExpand");
+  if (expandBtn) {
+    const hasDirs = pickerDirMap.size > 0;
+    expandBtn.hidden = !hasDirs || !!pickerQuery.trim();
+    if (hasDirs) {
+      const allOpen = pickerExpanded.size >= pickerDirMap.size;
+      expandBtn.textContent = allOpen ? "全部折叠" : "全部展开";
+    }
   }
 
   const dlSelBtn = $("pickerDownloadBtn");
@@ -1402,42 +1503,104 @@ function updatePickerChrome() {
   }
 }
 
+function syncPickerCheckboxes() {
+  const listEl = $("pickerList");
+  if (!listEl) return;
+  for (const cb of listEl.querySelectorAll('input[data-pick-path]')) {
+    const isChecked = pickerSelected.has(cb.dataset.pickPath);
+    cb.checked = isChecked;
+    cb.closest(".picker-row")?.classList.toggle("checked", isChecked);
+  }
+  for (const cb of listEl.querySelectorAll('input[data-pick-dir]')) {
+    const paths = visibleDirTargetPaths(cb.dataset.pickDir);
+    let hit = 0;
+    for (const p of paths) if (pickerSelected.has(p)) hit++;
+    const all = paths.length > 0 && hit === paths.length;
+    const partial = hit > 0 && hit < paths.length;
+    cb.checked = all;
+    cb.indeterminate = partial;
+    const row = cb.closest(".picker-dir-row");
+    if (row) {
+      row.classList.toggle("checked", all);
+      row.classList.toggle("partial", partial);
+    }
+  }
+}
+
 function renderPickerBody() {
   const listEl = $("pickerList");
   if (!listEl || !pickerData) return;
   const prevScroll = listEl.scrollTop;
-  const visible = filteredPickerFiles();
+  const active = activePickerTree();
+  const isSearching = !!pickerQuery.trim();
   updatePickerChrome();
 
-  if (!visible.length) {
+  if (!active || !active.allPaths.length) {
     listEl.innerHTML = `<div class="empty-state" style="min-height:180px">
-      <h3>没有匹配的文件</h3>
+      <h3>没有匹配的文件或文件夹</h3>
       <p>换一个关键词试试，或清空搜索框查看全部 ${pickerData.totalFiles} 个文件。</p>
     </div>`;
     return;
   }
 
-  listEl.innerHTML = visible.map(f => {
-    const fp = fileFingerprint(f.path, false);
-    const checked = pickerSelected.has(f.path);
-    return `<label class="picker-row ${checked ? "checked" : ""}">
-      <input type="checkbox" data-pick-path="${escapeText(f.path)}" ${checked ? "checked" : ""}>
-      ${fpBadge(fp)}
-      <span class="picker-path" title="${escapeText(f.path)}">${escapeText(f.path)}</span>
-      <span class="picker-meta mono">
-        <span>${bytes(f.size)}</span>
-        <span>${formatTime(f.modifiedAt)}</span>
-      </span>
-    </label>`;
-  }).join("");
+  const chevronSvg = '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.2L9.2 7L5 10.8"/></svg>';
+  const rows = [];
+
+  const renderNode = (node, depth) => {
+    for (const d of node.dirs) {
+      const open = isSearching || pickerExpanded.has(d.path);
+      const padLeft = 10 + depth * 20;
+      rows.push(`<div class="picker-dir-row" style="padding-left:${padLeft}px">
+        <button type="button" class="picker-chevron ${open ? "open" : ""}" data-act="togglePickerDir" data-id="${escapeText(d.path)}" aria-label="${open ? "折叠文件夹" : "展开文件夹"}">${chevronSvg}</button>
+        <input type="checkbox" data-pick-dir="${escapeText(d.path)}" title="勾选或取消整个子文件夹">
+        <button type="button" class="picker-dir-toggle" data-act="togglePickerDir" data-id="${escapeText(d.path)}" title="${escapeText(d.path)}">
+          <span class="picker-dir-icon">${ICONS.folder}</span>
+          <span class="picker-dir-name">${escapeText(d.name)}</span>
+        </button>
+        <span class="picker-meta mono">
+          <span>${d.allPaths.length} 项</span>
+          <span>${bytes(d.totalSize)}</span>
+        </span>
+      </div>`);
+      if (open) renderNode(d, depth + 1);
+    }
+
+    for (const f of node.files) {
+      const fp = fileFingerprint(f.name, false);
+      const checked = pickerSelected.has(f.path);
+      const padLeft = 10 + depth * 20;
+      rows.push(`<label class="picker-row ${checked ? "checked" : ""}" style="padding-left:${padLeft}px">
+        <span class="picker-leaf-spacer" aria-hidden="true"></span>
+        <input type="checkbox" data-pick-path="${escapeText(f.path)}" ${checked ? "checked" : ""}>
+        ${fpBadge(fp)}
+        <span class="picker-path" title="${escapeText(f.path)}">${escapeText(f.name)}</span>
+        <span class="picker-meta mono">
+          <span>${bytes(f.size)}</span>
+          <span>${formatTime(f.modifiedAt)}</span>
+        </span>
+      </label>`);
+    }
+  };
+
+  renderNode(active, 0);
+  listEl.innerHTML = rows.join("");
+  syncPickerCheckboxes();
   listEl.scrollTop = prevScroll;
 }
 
 function openFilePickerDialog(data) {
   pickerData = data;
+  const built = buildPickerTree(data.files || [], data.rootName);
+  pickerTree = built.root;
+  pickerDirMap = built.dirMap;
+  pickerExpanded = new Set();
+  if (pickerDirMap.size <= 8) {
+    for (const p of pickerDirMap.keys()) pickerExpanded.add(p);
+  }
   pickerSelected = new Set();
   pickerQuery = "";
-  const sub = `${remoteOwnerName ? "来源：" + remoteOwnerName + " · " : ""}共 ${data.totalFiles} 个文件 · 总大小 ${bytes(data.totalBytes)}`;
+  const dirCountText = pickerDirMap.size > 0 ? `${pickerDirMap.size} 个子文件夹 · ` : "";
+  const sub = `${remoteOwnerName ? "来源：" + remoteOwnerName + " · " : ""}${dirCountText}共 ${data.totalFiles} 个文件 · 总大小 ${bytes(data.totalBytes)}`;
   dialog(
     `浏览共享文件夹 · ${data.rootName || "文件夹"}`,
     `<div class="picker-bar">
@@ -1445,16 +1608,17 @@ function openFilePickerDialog(data) {
         <span class="search-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.6 10.6L14 14"/></svg>
         </span>
-        <input id="pickerQuery" type="search" placeholder="搜索文件名或子目录路径…">
+        <input id="pickerQuery" type="search" placeholder="搜索文件名或子文件夹名…">
       </div>
       <div class="picker-bar-right">
         <span class="picker-stats mono" id="pickerStats">已选 0 / ${data.totalFiles} 项 · 0 B</span>
+        <button type="button" class="btn btn-ghost btn-xs" id="pickerToggleExpand" data-act="pickerToggleExpand" hidden>全部展开</button>
         <button type="button" class="btn btn-soft btn-xs" id="pickerToggleAll" data-act="pickerToggleAll">全选</button>
       </div>
     </div>
     <div class="picker-list" id="pickerList"></div>
     <div class="picker-foot">
-      <span class="picker-foot-hint">勾选单个文件直接下到默认下载目录，多选则保留目录结构；已获得本次下载授权，无需再次弹窗确认。</span>
+      <span class="picker-foot-hint">支持按文件夹层级展开与整目录联动勾选；单选文件直存默认下载目录，多选保留原有子目录结构。</span>
       <div class="picker-foot-actions">
         <button class="btn btn-ghost" data-act="close">取消</button>
         <button class="btn btn-soft" data-act="downloadAllFromPicker">下载全部 (${data.totalFiles})</button>
@@ -1474,13 +1638,19 @@ function openFilePickerDialog(data) {
   const listEl = $("pickerList");
   if (listEl) {
     listEl.addEventListener("change", e => {
-      const p = e.target?.dataset?.pickPath;
-      if (!p) return;
-      if (e.target.checked) pickerSelected.add(p);
-      else pickerSelected.delete(p);
-      const row = e.target.closest(".picker-row");
-      if (row) row.classList.toggle("checked", e.target.checked);
-      updatePickerChrome();
+      const target = e.target;
+      if (target?.dataset?.pickPath) {
+        if (target.checked) pickerSelected.add(target.dataset.pickPath);
+        else pickerSelected.delete(target.dataset.pickPath);
+        syncPickerCheckboxes();
+        updatePickerChrome();
+      } else if (target?.dataset?.pickDir) {
+        const paths = visibleDirTargetPaths(target.dataset.pickDir);
+        if (target.checked) paths.forEach(p => pickerSelected.add(p));
+        else paths.forEach(p => pickerSelected.delete(p));
+        syncPickerCheckboxes();
+        updatePickerChrome();
+      }
     });
   }
 }
@@ -1710,12 +1880,31 @@ async function act(action, id) {
       return toast(ok ? `已复制地址：${id}` : "复制失败", ok ? "ok" : "error");
     }
 
-    case "pickerToggleAll": {
-      const visible = filteredPickerFiles();
-      const allSelected = visible.length > 0 && visible.every(f => pickerSelected.has(f.path));
-      if (allSelected) visible.forEach(f => pickerSelected.delete(f.path));
-      else visible.forEach(f => pickerSelected.add(f.path));
+    case "togglePickerDir": {
+      if (pickerExpanded.has(id)) pickerExpanded.delete(id);
+      else pickerExpanded.add(id);
       renderPickerBody();
+      return;
+    }
+
+    case "pickerToggleExpand": {
+      const allOpen = pickerExpanded.size >= pickerDirMap.size;
+      pickerExpanded.clear();
+      if (!allOpen) {
+        for (const p of pickerDirMap.keys()) pickerExpanded.add(p);
+      }
+      renderPickerBody();
+      return;
+    }
+
+    case "pickerToggleAll": {
+      const active = activePickerTree();
+      const visiblePaths = active ? active.allPaths : [];
+      const allSelected = visiblePaths.length > 0 && visiblePaths.every(p => pickerSelected.has(p));
+      if (allSelected) visiblePaths.forEach(p => pickerSelected.delete(p));
+      else visiblePaths.forEach(p => pickerSelected.add(p));
+      syncPickerCheckboxes();
+      updatePickerChrome();
       return;
     }
 
@@ -2249,6 +2438,7 @@ function boot() {
     const instant = new Set([
       "taskFilter", "historyFilter", "historyDir", "setCount", "dismissToast",
       "togglePreviewWrap", "fillRecentHost", "helpDialog", "pickerToggleAll",
+      "pickerToggleExpand", "togglePickerDir",
       "connectDialog", "subscribeDialog", "conflictGuide", "deleteTaskDialog"
     ]);
     const shouldLock = !managed.has(b.id) && !instant.has(b.dataset.act);

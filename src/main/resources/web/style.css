@@ -2089,9 +2089,9 @@ button, input, textarea, select {
 .picker-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 9px;
+  gap: 8px;
+  padding: 6.5px 10px;
+  border-radius: 8px;
   border: 1px solid transparent;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease;
@@ -2106,13 +2106,99 @@ button, input, textarea, select {
   border-color: var(--accent-border);
 }
 
-.picker-row input[type="checkbox"] {
+.picker-row input[type="checkbox"],
+.picker-dir-row input[type="checkbox"] {
   width: 16px;
   height: 16px;
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.picker-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6.5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: rgba(241, 245, 249, 0.55);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.picker-dir-row:hover {
+  background: #E8EEF7;
+}
+
+.picker-dir-row.checked {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.picker-dir-row.partial {
+  background: #F4F8FF;
+  border-color: rgba(37, 99, 235, 0.18);
+}
+
+.picker-chevron {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.picker-chevron:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-primary);
+}
+
+.picker-chevron.open {
+  transform: rotate(90deg);
+}
+
+.picker-leaf-spacer {
+  width: 20px;
+  flex-shrink: 0;
+}
+
+.picker-dir-toggle {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.picker-dir-icon {
+  color: #D97706;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.picker-dir-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .picker-path {
