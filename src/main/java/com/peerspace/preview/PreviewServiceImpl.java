@@ -13,12 +13,8 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 
 /** All preview work, including incoming requests, shares one bounded decoding executor. */
 final class PreviewServiceImpl implements PreviewService {
-    private static final Set<String> IMAGE_TYPES = Set.of("png", "jpg", "jpeg", "gif", "bmp");
-    private static final Set<String> REMOTE_IMAGE_TYPES = Set.of("png", "jpg", "jpeg", "gif", "bmp", "pdf");
-    private static final Set<String> DOCUMENT_TYPES = Set.of("docx", "pptx", "xlsx", "zip", "jar");
     private static final Set<String> TEXT_TYPES = Set.of("txt", "md", "java", "json", "xml", "css", "fxml",
-            "html", "htm", "js", "ts", "py", "c", "cpp", "h", "sql", "yaml", "yml", "properties", "csv", "log",
-            "sh", "bat", "ps1", "ini", "toml", "gradle", "kt", "go", "rs", "vue", "tex");
+            "html", "htm", "js", "ts", "py", "c", "cpp", "h", "sql", "yaml", "yml", "properties", "csv", "log");
     private final RpcClient rpc;
     private final Codec codec;
     private final SourceRegistry sources;
@@ -30,8 +26,6 @@ final class PreviewServiceImpl implements PreviewService {
             }, new ThreadPoolExecutor.AbortPolicy());
     private final Set<CompletableFuture<?>> pending = ConcurrentHashMap.newKeySet();
     private final AbstractPreviewHandler image = new ImagePreviewHandler();
-    private final AbstractPreviewHandler pdf = new PdfPreviewHandler();
-    private final AbstractPreviewHandler document = new DocumentPreviewHandler();
     private final AbstractPreviewHandler text = new TextPreviewHandler();
     private final AbstractPreviewHandler metadata = new AbstractPreviewHandler() {
         @Override PreviewData decode(Path file, PreviewMeta meta) { return new PreviewData(meta, new byte[0]); }
@@ -151,9 +145,7 @@ final class PreviewServiceImpl implements PreviewService {
         String name = file.getFileName().toString();
         int dot = name.lastIndexOf('.');
         String extension = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
-        AbstractPreviewHandler handler = IMAGE_TYPES.contains(extension) ? image
-                : "pdf".equals(extension) ? pdf
-                : DOCUMENT_TYPES.contains(extension) ? document
+        AbstractPreviewHandler handler = Set.of("png", "jpg", "jpeg").contains(extension) ? image
                 : TEXT_TYPES.contains(extension) ? text : metadata;
         PreviewData result = handler.preview(file);
         checkedPath(file);
@@ -174,16 +166,13 @@ final class PreviewServiceImpl implements PreviewService {
                 if (bytes.length != 0 || meta.truncated()) throw new IOException("文件信息响应含非法内容");
             }
             case TEXT_UTF8 -> {
-                if (bytes.length > MAX_TEXT_BYTES) throw new IOException("文本长度超限");
-                if (!DOCUMENT_TYPES.contains(meta.type())) {
-                    if (bytes.length > meta.size() || (!meta.truncated() && bytes.length != meta.size()))
-                        throw new IOException("文本长度不匹配");
-                }
+                if (bytes.length > MAX_TEXT_BYTES || bytes.length > meta.size()
+                        || (!meta.truncated() && bytes.length != meta.size())) throw new IOException("文本长度不匹配");
                 StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes));
             }
             case IMAGE_PNG -> {
                 if (meta.truncated() || meta.size() <= 0 || meta.size() > MAX_PREVIEW_SOURCE_BYTES
-                        || !REMOTE_IMAGE_TYPES.contains(meta.type()))
+                        || !(meta.type().equals("png") || meta.type().equals("jpg") || meta.type().equals("jpeg")))
                     throw new IOException("非法图片元数据");
                 try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
                     var readers = ImageIO.getImageReaders(stream);

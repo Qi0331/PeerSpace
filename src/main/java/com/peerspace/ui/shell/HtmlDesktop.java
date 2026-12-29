@@ -55,11 +55,11 @@ public final class HtmlDesktop implements AutoCloseable {
     private List<HistoryItem> history = List.of();
     private List<ResourceInfo> remote = List.of();
     private List<File> pendingDrop = List.of();
-    private Path lastLocalPreviewPath;
     private Peer owner;
+    private Peer inspectedOwner;
     private SourceRef authorized;
-    private List<String> previewPaths = List.of();
-    private int browseVersion, previewVersion, historyVersion;
+    private Manifest inspectedManifest;
+    private int browseVersion, inspectVersion, historyVersion;
     private boolean ready, closed, forceClose, settingsDirty;
 
     private record AdapterInfo(int priority, String label, String host) {}
@@ -362,15 +362,12 @@ public final class HtmlDesktop implements AutoCloseable {
                 }
                 if (obj.has("destinationRoot") && !obj.get("destinationRoot").isJsonNull()) {
                     Path root = Path.of(obj.get("destinationRoot").getAsString());
-                    boolean isDir = obj.has("manifest") && obj.get("manifest").isJsonObject()
-                            && obj.getAsJsonObject("manifest").has("directory")
-                            && obj.getAsJsonObject("manifest").get("directory").getAsBoolean();
-                    if (isDir) return Optional.of(root);
                     if (obj.has("files") && obj.get("files").isJsonArray()) {
                         var arr = obj.getAsJsonArray("files");
                         if (arr.size() == 1 && arr.get(0).isJsonObject()
                                 && arr.get(0).getAsJsonObject().has("targetPath")) {
-                            return Optional.of(root.resolve(arr.get(0).getAsJsonObject().get("targetPath").getAsString()).normalize());
+                            Path single = root.resolve(arr.get(0).getAsJsonObject().get("targetPath").getAsString()).normalize();
+                            if (Files.isRegularFile(single)) return Optional.of(single);
                         }
                     }
                     return Optional.of(root);
@@ -518,13 +515,12 @@ public final class HtmlDesktop implements AutoCloseable {
                 addFiles(null);
                 yield done(null);
             }
-            case "previewStaged" -> {
+            case "openStagedFile" -> {
                 Path target = files.get(UUID.fromString(id));
                 if (target == null || !Files.isRegularFile(target)) {
-                    throw new IllegalStateException("该项不是可预览的文件或已被移除");
+                    throw new IllegalStateException("该项不是可打开的文件或已被移除");
                 }
-                lastLocalPreviewPath = target;
-                yield preview(context.preview().local(target), true);
+                yield openFileExternal(target);
             }
             case "send" -> transfers.send(peer(id), Objects.requireNonNull(files.get(
                     UUID.fromString(args.get("file").getAsString())), "文件已移除"));
@@ -551,9 +547,10 @@ public final class HtmlDesktop implements AutoCloseable {
             case "copy", "past" -> {
                 var item = history.stream().filter(h -> historyKey(h).equals(id)).findFirst().orElseThrow();
                 if (action.equals("past")) {
-                    Path p = Path.of(item.localPath());
-                    lastLocalPreviewPath = p;
-                    yield preview(context.preview().local(p), true);
+                    if (item.localPath() == null || item.localPath().isBlank()) {
+                        throw new IllegalStateException("该记录没有关联的本地文件");
+                    }
+                    yield openFileExternal(Path.of(item.localPath()));
                 }
                 var content = new ClipboardContent();
                 content.putString(Objects.requireNonNull(item.text()));
@@ -563,13 +560,6 @@ public final class HtmlDesktop implements AutoCloseable {
                 var content = new ClipboardContent();
                 content.putString(args.get("text").getAsString());
                 yield done(Clipboard.getSystemClipboard().setContent(content));
-            }
-            case "openPreviewFile" -> {
-                Path target = lastLocalPreviewPath;
-                if (target == null || !Files.isRegularFile(target)) {
-                    throw new IllegalStateException("本地文件已不存在或已被移动");
-                }
-                yield openFileExternal(target);
             }
             case "check" -> sync.check(UUID.fromString(id));
             case "sync" -> sync.sync(UUID.fromString(id));
@@ -592,23 +582,21 @@ public final class HtmlDesktop implements AutoCloseable {
                 Path path = resolveTaskPath(id).orElseThrow(() -> new IllegalStateException("未找到该任务的本地路径"));
                 yield openDirectory(path);
             }
-            case "previewTask" -> {
+            case "openTaskFile" -> {
                 Path path = resolveTaskPath(id).orElseThrow(() -> new IllegalStateException("未找到该任务的本地文件"));
-                if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹暂不支持直接预览，请点「打开目录」查看");
-                lastLocalPreviewPath = path;
-                yield preview(context.preview().local(path), true);
+                if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹请点击「打开目录」查看");
+                yield openFileExternal(path);
             }
             case "openMineDir" -> {
                 Path path = resolveMinePath(id).orElseThrow(() -> new IllegalStateException("未找到该共享资源的本地路径"));
                 yield openDirectory(path);
             }
-            case "previewMine" -> {
+            case "openMineFile" -> {
                 Path path = resolveMinePath(id).orElseThrow(() -> new IllegalStateException("未找到该共享资源的本地文件"));
-                if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹暂不支持直接预览，请点「打开目录」查看");
-                lastLocalPreviewPath = path;
-                yield preview(context.preview().local(path), true);
+                if (!Files.isRegularFile(path)) throw new IllegalStateException("文件夹请点击「打开目录」查看");
+                yield openFileExternal(path);
             }
-            case "publish", "publishFolder", "local" -> {
+            case "publish", "publishFolder" -> {
                 File file;
                 if (action.equals("publishFolder")) {
                     var chooser = new DirectoryChooser();
@@ -616,21 +604,19 @@ public final class HtmlDesktop implements AutoCloseable {
                     file = chooser.showDialog(stage);
                 } else {
                     var chooser = new FileChooser();
-                    chooser.setTitle(action.equals("local") ? "选择要在本机预览的文件" : "选择要发布的共享文件");
+                    chooser.setTitle("选择要发布的共享文件");
                     file = chooser.showOpenDialog(stage);
                 }
                 if (file == null) yield done(null);
-                if (action.equals("local")) {
-                    lastLocalPreviewPath = file.toPath();
-                    yield preview(context.preview().local(file.toPath()), true);
-                }
                 yield shares.publish(file.toPath());
             }
             case "revoke" -> shares.unpublish(UUID.fromString(id));
             case "browse" -> {
                 int version = ++browseVersion;
-                previewVersion++;
+                inspectVersion++;
                 authorized = null;
+                inspectedManifest = null;
+                inspectedOwner = null;
                 remote = List.of();
                 owner = peer(id);
                 yield shares.browse(owner).thenApplyAsync(list -> {
@@ -658,21 +644,52 @@ public final class HtmlDesktop implements AutoCloseable {
                     }
                     yield sync.subscribe(target, resource, localDir, autoUpdate);
                 }
-                int version = ++previewVersion;
+                int version = ++inspectVersion;
                 authorized = null;
-                yield shares.authorize(target, resource.id(), AccessPurpose.PREVIEW).thenCompose(source ->
+                inspectedManifest = null;
+                inspectedOwner = null;
+                yield shares.authorize(target, resource.id(), AccessPurpose.DOWNLOAD).thenCompose(source ->
                         transfers.manifest(target, source).thenApplyAsync(manifest -> {
-                            if (version != previewVersion) throw new CancellationException("预览已切换");
+                            if (version != inspectVersion) throw new CancellationException("已切换目录浏览");
                             authorized = source;
-                            previewPaths = manifest.entries().stream().filter(e -> e.kind() == EntryKind.FILE)
-                                    .map(Entry::path).toList();
-                            return previewPaths;
+                            inspectedManifest = manifest;
+                            inspectedOwner = target;
+                            var fileList = manifest.entries().stream()
+                                    .filter(e -> e.kind() == EntryKind.FILE)
+                                    .sorted(Comparator.comparing(Entry::path))
+                                    .map(e -> Map.of(
+                                            "path", e.path(),
+                                            "size", e.size(),
+                                            "modifiedAt", e.modifiedAt()))
+                                    .toList();
+                            long totalBytes = manifest.entries().stream()
+                                    .filter(e -> e.kind() == EntryKind.FILE)
+                                    .mapToLong(Entry::size)
+                                    .sum();
+                            return Map.of(
+                                    "rootName", manifest.rootName(),
+                                    "totalFiles", fileList.size(),
+                                    "totalBytes", totalBytes,
+                                    "files", fileList);
                         }, Platform::runLater));
             }
-            case "remote" -> {
-                lastLocalPreviewPath = null;
-                yield preview(context.preview().remote(owner, Objects.requireNonNull(authorized),
-                        previewPaths.get(Integer.parseInt(id))), false);
+            case "downloadSelected" -> {
+                if (inspectedOwner == null || authorized == null || inspectedManifest == null) {
+                    throw new IllegalStateException("授权信息已失效，请重新点击「下载指定」浏览文件");
+                }
+                boolean downloadAll = args.has("all") && args.get("all").getAsBoolean();
+                if (downloadAll) {
+                    yield resources.downloadAuthorized(inspectedOwner, authorized, inspectedManifest, null);
+                }
+                var arr = args.has("paths") && args.get("paths").isJsonArray() ? args.getAsJsonArray("paths") : null;
+                if (arr == null || arr.isEmpty()) {
+                    throw new IllegalArgumentException("请先勾选至少一个要下载的文件");
+                }
+                Set<String> chosen = new LinkedHashSet<>();
+                for (var el : arr) {
+                    if (el.isJsonPrimitive()) chosen.add(el.getAsString());
+                }
+                yield resources.downloadAuthorized(inspectedOwner, authorized, inspectedManifest, chosen);
             }
             default -> throw new IllegalArgumentException("未知操作");
         };
@@ -714,15 +731,6 @@ public final class HtmlDesktop implements AutoCloseable {
                 throw new UncheckedIOException("无法打开文件：" + e.getMessage(), e);
             }
         }, database);
-    }
-
-    private CompletionStage<?> preview(CompletionStage<PreviewData> data, boolean local) {
-        return data.thenApply(result -> Map.of(
-                "meta", result.meta(),
-                "canOpenExternal", local,
-                "content", result.meta().kind() == PreviewKind.IMAGE_PNG
-                        ? Base64.getEncoder().encodeToString(result.bytes())
-                        : new String(result.bytes(), StandardCharsets.UTF_8)));
     }
 
     @Override public void close() {

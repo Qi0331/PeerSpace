@@ -91,7 +91,6 @@ const EXT_ARCHIVE = new Set(["zip","7z","rar","tar","gz","bz2","xz","jar","war",
 const EXT_PDF = new Set(["pdf","ppt","pptx"]);
 const EXT_DOC = new Set(["md","markdown","txt","doc","docx","xls","xlsx","csv","log","rtf","tex"]);
 const EXT_MEDIA = new Set(["mp4","mkv","mov","avi","webm","mp3","wav","flac","aac","ogg","m4a"]);
-const WRAP_BY_DEFAULT_TYPES = new Set(["docx", "pptx", "xlsx", "txt", "md", "markdown"]);
 
 function fileFingerprint(name, isDirectory = false) {
   if (isDirectory) {
@@ -137,7 +136,7 @@ let sending = false;
 let refreshing = false;
 let historyLoading = false;
 let browseVersion = 0;
-let previewVersion = 0;
+let inspectVersion = 0;
 let historyVersion = 0;
 let taskFilter = "ALL";
 let historyFilter = "ALL";
@@ -149,9 +148,10 @@ let remoteCache = null;
 let remoteOwnerName = "";
 let browsing = false;
 let settingsDirty = false;
-let previewFileIndex = 0;
-let previewWrap = false;
-let previewActualSize = false;
+let previewWrap = true;
+let pickerData = null;
+let pickerSelected = new Set();
+let pickerQuery = "";
 let pendingNavTarget = null;
 let pendingSubscribeId = null;
 let lastSeenTextId = null;
@@ -430,7 +430,7 @@ function renderStagedFiles() {
         <span class="staged-meta mono">${escapeText(meta)}</span>
       </div>
       <div class="staged-actions">
-        ${!isDir ? `<button class="btn btn-ghost btn-icon" data-act="previewStaged" data-id="${escapeText(f.id)}" title="发送前预览">${ICONS.eye}</button>` : ""}
+        ${!isDir ? `<button class="btn btn-ghost btn-xs" data-act="openStagedFile" data-id="${escapeText(f.id)}" title="用系统程序打开查看">打开</button>` : ""}
         <button class="btn btn-ghost btn-icon" data-act="remove" data-id="${escapeText(f.id)}" title="移除">×</button>
       </div>
     </div>`;
@@ -571,7 +571,7 @@ function openPage(next, force = false) {
     );
     return;
   }
-  previewVersion++;
+  inspectVersion++;
   page = next;
   for (const key in pages) {
     $(key).hidden = key !== next;
@@ -699,7 +699,7 @@ function renderTasks(tasks, peers) {
     }
     if (t.state === "COMPLETED") {
       if (!isProbablyDir) {
-        actions += `<button class="btn btn-soft btn-xs" data-act="previewTask" data-id="${escapeText(t.id)}">预览</button>`;
+        actions += `<button class="btn btn-soft btn-xs" data-act="openTaskFile" data-id="${escapeText(t.id)}">打开文件</button>`;
       }
       actions += `<button class="btn btn-accent-soft btn-xs" data-act="openTaskDir" data-id="${escapeText(t.id)}">打开目录</button>`;
     }
@@ -894,9 +894,11 @@ function renderRemoteList() {
           </div>
         </div>
         <div class="entity-actions">
-          <button class="btn btn-soft btn-xs" data-act="inspect" data-id="${escapeText(r.id)}">预览</button>
-          <button class="btn btn-accent-soft btn-xs" data-act="download" data-id="${escapeText(r.id)}">下载</button>
-          ${isDir ? `<button class="btn btn-primary btn-xs" data-act="subscribeDialog" data-id="${escapeText(r.id)}">订阅</button>` : ""}
+          ${isDir
+            ? `<button class="btn btn-soft btn-xs" data-act="inspect" data-id="${escapeText(r.id)}">下载指定</button>
+               <button class="btn btn-accent-soft btn-xs" data-act="download" data-id="${escapeText(r.id)}">下载全部</button>
+               <button class="btn btn-primary btn-xs" data-act="subscribeDialog" data-id="${escapeText(r.id)}">下载全部并订阅</button>`
+            : `<button class="btn btn-primary btn-xs" data-act="download" data-id="${escapeText(r.id)}">下载</button>`}
         </div>
       </div>
     </div>`;
@@ -933,7 +935,7 @@ function renderPublications(mine) {
           </div>
         </div>
         <div class="entity-actions">
-          ${!isDir ? `<button class="btn btn-soft btn-xs" data-act="previewMine" data-id="${escapeText(r.id)}">预览</button>` : ""}
+          ${!isDir ? `<button class="btn btn-soft btn-xs" data-act="openMineFile" data-id="${escapeText(r.id)}">打开文件</button>` : ""}
           <button class="btn btn-ghost btn-xs" data-act="openMineDir" data-id="${escapeText(r.id)}">打开目录</button>
           <button class="btn btn-danger-ghost btn-xs" data-act="revoke" data-id="${escapeText(r.id)}">取消发布</button>
         </div>
@@ -1206,8 +1208,11 @@ function dialog(title, html, opts = {}) {
 }
 
 function closeDialog() {
-  previewVersion++;
+  inspectVersion++;
   pendingSubscribeId = null;
+  pickerData = null;
+  pickerSelected.clear();
+  pickerQuery = "";
   $("shade").hidden = true;
   $("dialog").innerHTML = "";
   $("dialogHeadActions").innerHTML = "";
@@ -1268,7 +1273,7 @@ function renderHistoryItems() {
       actions += `<button class="btn btn-accent-soft btn-xs" data-act="copy" data-id="${escapeText(r.key)}">复制</button>`;
     } else {
       if (r.previewable && !r.missing) {
-        actions += `<button class="btn btn-soft btn-xs" data-act="past" data-id="${escapeText(r.key)}">预览</button>`;
+        actions += `<button class="btn btn-soft btn-xs" data-act="past" data-id="${escapeText(r.key)}">打开文件</button>`;
       }
       if (r.localPath && !r.missing) {
         actions += `<button class="btn btn-ghost btn-xs" data-act="openHistoryDir" data-id="${escapeText(r.key)}">打开目录</button>`;
@@ -1350,7 +1355,7 @@ async function loadHistory(opts = {}) {
   }
 }
 
-/* QuickLook Code / Document / PDF / Image / Metadata Builders */
+/* Text Viewer & Remote Folder File Picker Builders */
 function buildCodeViewer(text) {
   const normalized = String(text ?? "").replaceAll("\r\n", "\n");
   const lines = normalized.split("\n");
@@ -1363,82 +1368,120 @@ function buildCodeViewer(text) {
   return `<div class="ql-code-wrap${previewWrap ? " wrapped" : ""}" id="qlCodeWrap"><div class="ql-lines">${rows}</div></div>`;
 }
 
-function buildPreviewContent(meta, content, origin, canOpenExternal = false) {
-  const fp = fileFingerprint(meta.name, false);
-  const typeLower = String(meta.type || "").toLowerCase();
-  const isPdfImage = meta.kind === "IMAGE_PNG" && typeLower === "pdf";
-  const isExtractedDoc = meta.kind === "TEXT_UTF8" && ["docx", "pptx", "xlsx", "zip", "jar"].includes(typeLower);
-
-  let tools = "";
-  if (meta.kind === "IMAGE_PNG") {
-    tools += `<button class="btn btn-soft btn-xs" id="qlZoomBtn" data-act="togglePreviewZoom">${previewActualSize ? "适应窗口" : "原始尺寸 (1:1)"}</button>`;
-  } else if (meta.kind === "TEXT_UTF8") {
-    const lineCount = String(content ?? "").split(/\r?\n/).length;
-    tools += `<span class="mono" style="color:var(--text-muted)">${lineCount} 行</span>
-      <button class="btn btn-soft btn-xs" id="qlWrapBtn" data-act="togglePreviewWrap">${previewWrap ? "取消换行" : "自动换行"}</button>`;
-  }
-  if (canOpenExternal) {
-    tools += `<button class="btn btn-accent-soft btn-xs" data-act="openPreviewFile">用系统程序打开</button>`;
-  }
-
-  const bar = `<div class="ql-bar">
-    <div class="ql-meta">
-      ${fpBadge(fp)}
-      <span class="tag">${escapeText(origin)}</span>
-      ${isPdfImage ? '<span class="tag">PDF 首页渲染</span>' : ""}
-      ${isExtractedDoc ? '<span class="tag">文档内容提取</span>' : ""}
-      <span class="mono">${bytes(meta.size)}</span>
-      <span>修改于 <span class="mono">${formatTime(meta.modifiedAt)}</span></span>
-      ${meta.truncated ? '<span class="badge badge-warn">内容已截断（上限 64 KiB）</span>' : ""}
-    </div>
-    <div class="ql-tools">${tools}</div>
-  </div>`;
-
-  let body = "";
-  if (meta.kind === "IMAGE_PNG") {
-    body = `<div class="ql-img-stage${previewActualSize ? " actual" : ""}" id="qlImgStage">
-      <img id="qlImg" alt="文件预览" data-act="togglePreviewZoom" src="data:image/png;base64,${content}" title="点击切换适应窗口 / 原始尺寸">
-    </div>`;
-  } else if (meta.kind === "TEXT_UTF8") {
-    body = buildCodeViewer(content);
-  } else {
-    body = `<div class="meta-only-card">
-      <div class="empty-icon" style="margin:0 auto">${fp.icon}</div>
-      <h4>仅显示文件元数据</h4>
-      <p>支持直接预览 PNG/JPG/GIF/BMP 图片、PDF 首页、Word/PPT/Excel 文档、ZIP/JAR 压缩包及常见文本代码；其他格式请下载后使用系统程序打开。</p>
-      ${canOpenExternal ? '<div style="margin-top:14px"><button class="btn btn-primary btn-sm" data-act="openPreviewFile">用系统默认程序打开</button></div>' : ""}
-    </div>`;
-  }
-  return bar + body;
+function filteredPickerFiles() {
+  if (!pickerData?.files) return [];
+  const q = pickerQuery.trim().toLowerCase();
+  if (!q) return pickerData.files;
+  return pickerData.files.filter(f => f.path.toLowerCase().includes(q));
 }
 
-async function preview(action, id) {
-  const version = ++previewVersion;
-  previewActualSize = false;
-  if (action === "remote") {
-    const stage = $("preview");
-    if (stage) stage.innerHTML = loadingHtml("正在加载远程预览…");
+function updatePickerChrome() {
+  if (!pickerData) return;
+  const visible = filteredPickerFiles();
+  let selectedBytes = 0;
+  for (const f of pickerData.files) {
+    if (pickerSelected.has(f.path)) selectedBytes += Number(f.size || 0);
   }
-  let data;
-  try {
-    data = await call(action, { id });
-  } catch (e) {
-    if (action === "remote" && version === previewVersion && $("preview")) {
-      $("preview").innerHTML = emptyHtml(ICONS.warn, "无法加载预览", friendlyError(e));
-    }
-    throw e;
+
+  const statsEl = $("pickerStats");
+  if (statsEl) {
+    statsEl.textContent = `已选 ${pickerSelected.size} / ${pickerData.totalFiles} 项 · ${bytes(selectedBytes)}`;
   }
-  if (!data || version !== previewVersion) return;
-  const { meta, content, canOpenExternal } = data;
-  previewWrap = WRAP_BY_DEFAULT_TYPES.has(String(meta.type || "").toLowerCase());
-  const origin = action === "remote"
-    ? "远程 · " + (remoteOwnerName || $("owners").selectedOptions[0]?.textContent || "对端设备")
-    : "本地文件";
-  const html = buildPreviewContent(meta, content, origin, !!canOpenExternal);
-  if (action === "remote") {
-    if ($("preview")) $("preview").innerHTML = html;
-  } else {
-    dialog(meta.name || "文件预览", html, { size: "wide", sub: origin });
+
+  const toggleBtn = $("pickerToggleAll");
+  if (toggleBtn) {
+    const allVisibleSelected = visible.length > 0 && visible.every(f => pickerSelected.has(f.path));
+    toggleBtn.textContent = allVisibleSelected ? "取消全选" : (pickerQuery.trim() ? "全选筛选结果" : "全选");
+    toggleBtn.disabled = visible.length === 0;
+  }
+
+  const dlSelBtn = $("pickerDownloadBtn");
+  if (dlSelBtn) {
+    dlSelBtn.disabled = pickerSelected.size === 0;
+    dlSelBtn.textContent = pickerSelected.size > 0 ? `下载选中 (${pickerSelected.size})` : "下载选中";
+  }
+}
+
+function renderPickerBody() {
+  const listEl = $("pickerList");
+  if (!listEl || !pickerData) return;
+  const prevScroll = listEl.scrollTop;
+  const visible = filteredPickerFiles();
+  updatePickerChrome();
+
+  if (!visible.length) {
+    listEl.innerHTML = `<div class="empty-state" style="min-height:180px">
+      <h3>没有匹配的文件</h3>
+      <p>换一个关键词试试，或清空搜索框查看全部 ${pickerData.totalFiles} 个文件。</p>
+    </div>`;
+    return;
+  }
+
+  listEl.innerHTML = visible.map(f => {
+    const fp = fileFingerprint(f.path, false);
+    const checked = pickerSelected.has(f.path);
+    return `<label class="picker-row ${checked ? "checked" : ""}">
+      <input type="checkbox" data-pick-path="${escapeText(f.path)}" ${checked ? "checked" : ""}>
+      ${fpBadge(fp)}
+      <span class="picker-path" title="${escapeText(f.path)}">${escapeText(f.path)}</span>
+      <span class="picker-meta mono">
+        <span>${bytes(f.size)}</span>
+        <span>${formatTime(f.modifiedAt)}</span>
+      </span>
+    </label>`;
+  }).join("");
+  listEl.scrollTop = prevScroll;
+}
+
+function openFilePickerDialog(data) {
+  pickerData = data;
+  pickerSelected = new Set();
+  pickerQuery = "";
+  const sub = `${remoteOwnerName ? "来源：" + remoteOwnerName + " · " : ""}共 ${data.totalFiles} 个文件 · 总大小 ${bytes(data.totalBytes)}`;
+  dialog(
+    `浏览共享文件夹 · ${data.rootName || "文件夹"}`,
+    `<div class="picker-bar">
+      <div class="picker-search">
+        <span class="search-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.6 10.6L14 14"/></svg>
+        </span>
+        <input id="pickerQuery" type="search" placeholder="搜索文件名或子目录路径…">
+      </div>
+      <div class="picker-bar-right">
+        <span class="picker-stats mono" id="pickerStats">已选 0 / ${data.totalFiles} 项 · 0 B</span>
+        <button type="button" class="btn btn-soft btn-xs" id="pickerToggleAll" data-act="pickerToggleAll">全选</button>
+      </div>
+    </div>
+    <div class="picker-list" id="pickerList"></div>
+    <div class="picker-foot">
+      <span class="picker-foot-hint">勾选单个文件直接下到默认下载目录，多选则保留目录结构；已获得本次下载授权，无需再次弹窗确认。</span>
+      <div class="picker-foot-actions">
+        <button class="btn btn-ghost" data-act="close">取消</button>
+        <button class="btn btn-soft" data-act="downloadAllFromPicker">下载全部 (${data.totalFiles})</button>
+        <button class="btn btn-primary" id="pickerDownloadBtn" data-act="downloadPicked" disabled>下载选中</button>
+      </div>
+    </div>`,
+    { size: "wide", sub }
+  );
+  renderPickerBody();
+  const qInput = $("pickerQuery");
+  if (qInput) {
+    qInput.addEventListener("input", () => {
+      pickerQuery = qInput.value;
+      renderPickerBody();
+    });
+  }
+  const listEl = $("pickerList");
+  if (listEl) {
+    listEl.addEventListener("change", e => {
+      const p = e.target?.dataset?.pickPath;
+      if (!p) return;
+      if (e.target.checked) pickerSelected.add(p);
+      else pickerSelected.delete(p);
+      const row = e.target.closest(".picker-row");
+      if (row) row.classList.toggle("checked", e.target.checked);
+      updatePickerChrome();
+    });
   }
 }
 
@@ -1630,8 +1673,8 @@ function openHelpDialog() {
         <p>收到的文件存在「设置 → 默认下载目录」，收到的纯文本保存在本机数据库中；在「历史记录」里切换「我收到」和「文件 / 文本」即可随时预览、打开目录或一键复制。</p>
       </div>
       <div class="help-card">
-        <h4>3. 传输中心与增量同步</h4>
-        <p>「传输中心」统一管理你发给别人和从别人接收的文件任务，支持暂停/继续/取消与断点续传；「我的订阅」仅同步变化的数据块，本地改过的文件会被保护绝不覆盖。</p>
+        <h4>3. 下载指定、下载全部与订阅的区别</h4>
+        <p>「下载指定」可浏览共享文件夹目录并自由勾选想下的文件（一次性）；「下载全部」一次性下完整个文件夹；「下载全部并订阅」则会持续追踪对方变化，增量同步最新内容且保护你本地的修改。</p>
       </div>
       <div class="help-card">
         <h4>4. 快捷操作与安全机制</h4>
@@ -1667,9 +1710,30 @@ async function act(action, id) {
       return toast(ok ? `已复制地址：${id}` : "复制失败", ok ? "ok" : "error");
     }
 
-    case "openPreviewFile": {
-      await call("openPreviewFile");
+    case "pickerToggleAll": {
+      const visible = filteredPickerFiles();
+      const allSelected = visible.length > 0 && visible.every(f => pickerSelected.has(f.path));
+      if (allSelected) visible.forEach(f => pickerSelected.delete(f.path));
+      else visible.forEach(f => pickerSelected.add(f.path));
+      renderPickerBody();
       return;
+    }
+
+    case "downloadPicked": {
+      const paths = [...pickerSelected];
+      if (!paths.length) throw Error("请至少勾选一个要下载的文件");
+      await call("downloadSelected", { paths, all: false });
+      closeDialog();
+      toast(`已提交下载选中的 ${paths.length} 个文件`, "ok", { label: "查看传输中心", page: "transfer" });
+      break;
+    }
+
+    case "downloadAllFromPicker": {
+      const total = pickerData?.totalFiles || 0;
+      await call("downloadSelected", { all: true });
+      closeDialog();
+      toast(`已提交下载全部 ${total} 个文件`, "ok", { label: "查看传输中心", page: "transfer" });
+      break;
     }
 
     case "copyLatestText": {
@@ -1773,14 +1837,6 @@ async function act(action, id) {
       const count = await call("commitDrop", { mode: "publish" });
       toast(`已成功发布 ${count} 项共享资源`, "ok");
       break;
-    }
-
-    case "togglePreviewZoom": {
-      previewActualSize = !previewActualSize;
-      $("qlImgStage")?.classList.toggle("actual", previewActualSize);
-      const btn = $("qlZoomBtn");
-      if (btn) btn.textContent = previewActualSize ? "适应窗口" : "原始尺寸 (1:1)";
-      return;
     }
 
     case "togglePreviewWrap": {
@@ -2028,11 +2084,11 @@ async function act(action, id) {
     }
 
     case "past":
-    case "remote":
-    case "previewStaged":
-    case "previewTask":
-    case "previewMine":
-      return preview(action, id);
+    case "openStagedFile":
+    case "openTaskFile":
+    case "openMineFile":
+      await call(action, { id });
+      return;
 
     case "check":
       toast("正在检查远端更新…", "info");
@@ -2144,38 +2200,15 @@ async function act(action, id) {
       break;
 
     case "inspect": {
-      const version = ++previewVersion;
+      const version = ++inspectVersion;
       const browser = browseVersion;
-      toast("正在申请远程预览授权，等待对方确认…", "info");
-      const paths = await call(action, { id });
-      if (version !== previewVersion || browser !== browseVersion || page !== "resource" || resourceTab !== "nearby") return;
+      toast("已发送目录浏览授权申请，等待对方在弹窗中确认…", "info");
+      const data = await call("inspect", { id });
+      if (version !== inspectVersion || browser !== browseVersion || page !== "resource" || resourceTab !== "nearby") return;
       hideToast();
-      if (!paths.length) return toast("该共享文件夹为空，无可预览文件", "warn");
-
-      previewFileIndex = 0;
-      const title = paths.length === 1 ? paths[0] : "远程文件夹预览";
-      const sub = (remoteOwnerName ? "来源：" + remoteOwnerName + " · " : "") + `共 ${paths.length} 个文件`;
-
-      if (paths.length === 1) {
-        dialog(title, '<div id="preview"></div>', { size: "wide", sub });
-      } else {
-        const listHtml = paths.map((p, i) => {
-          const fp = fileFingerprint(p, false);
-          return `<button class="preview-file-btn ${i === 0 ? "active" : ""}" data-act="pickPreviewFile" data-id="${i}" title="${escapeText(p)}">
-            ${fpBadge(fp)}<span class="preview-file-name">${escapeText(p)}</span>
-          </button>`;
-        }).join("");
-        dialog(title, `<div class="preview-split"><div class="preview-files" id="previewFiles">${listHtml}</div><div class="preview-stage" id="preview"></div></div>`, { size: "wide", sub });
-      }
-      return preview("remote", "0");
-    }
-
-    case "pickPreviewFile": {
-      previewFileIndex = Number(id);
-      for (const btn of $("previewFiles")?.querySelectorAll(".preview-file-btn") || []) {
-        btn.classList.toggle("active", btn.dataset.id === String(id));
-      }
-      return preview("remote", String(id));
+      if (!data?.files?.length) return toast("该共享文件夹为空，没有可下载的文件", "warn");
+      openFilePickerDialog(data);
+      return;
     }
   }
   await refresh();
@@ -2204,10 +2237,6 @@ function boot() {
       closeDialog();
       return;
     }
-    if (event.target.id === "qlImg") {
-      act("togglePreviewZoom").catch(report);
-      return;
-    }
     const b = event.target.closest("button");
     if (!b || b.disabled) return;
     if (b.dataset.page && !b.dataset.act) {
@@ -2218,8 +2247,8 @@ function boot() {
 
     const managed = new Set(["send", "prev", "next", "resetSettings", "browseBtn"]);
     const instant = new Set([
-      "taskFilter", "historyFilter", "historyDir", "setCount", "pickPreviewFile", "dismissToast",
-      "togglePreviewZoom", "togglePreviewWrap", "fillRecentHost", "helpDialog",
+      "taskFilter", "historyFilter", "historyDir", "setCount", "dismissToast",
+      "togglePreviewWrap", "fillRecentHost", "helpDialog", "pickerToggleAll",
       "connectDialog", "subscribeDialog", "conflictGuide", "deleteTaskDialog"
     ]);
     const shouldLock = !managed.has(b.id) && !instant.has(b.dataset.act);

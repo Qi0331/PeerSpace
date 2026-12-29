@@ -58,4 +58,40 @@ class ResourceActionsTest {
             assertTrue(node.transfers.downloads.isEmpty());
         }
     }
+    @Test void selectiveFolderDownloadPlansOnlyChosenFiles() throws Exception {
+        var folder = Files.createDirectory(temp.resolve("课程资料"));
+        Files.createDirectories(folder.resolve("章节1"));
+        Files.writeString(folder.resolve("章节1/课件A.pptx"), "aaa");
+        Files.writeString(folder.resolve("章节1/课件B.pptx"), "bbb");
+        Files.writeString(folder.resolve("说明.txt"), "readme");
+        var downloads = Files.createDirectory(temp.resolve("downloads"));
+        Files.writeString(downloads.resolve("课件A.pptx"), "old");
+        try (var node = new Node(downloads); var actions = new ResourceActions(context(node))) {
+            node.shares.start();
+            var resource = await(node.shares.publish(folder));
+            var manifest = await(node.transfers.scan(resource.id(), folder));
+            node.transfers.remoteManifest = manifest;
+            var auth = node.shares.authorize(PEER, resource.id(), AccessPurpose.DOWNLOAD);
+            approve(node);
+            SourceRef source = await(auth);
+
+            // Single selected file lands directly in downloadDir without overwriting existing file.
+            await(actions.downloadAuthorized(PEER, source, manifest, Set.of("章节1/课件A.pptx")));
+            var singleSpec = node.transfers.downloads.getFirst();
+            assertEquals(downloads, singleSpec.destinationRoot());
+            assertFalse(singleSpec.createDirectories());
+            assertEquals(1, singleSpec.files().size());
+            assertEquals("章节1/课件A.pptx", singleSpec.files().getFirst().remotePath());
+            assertEquals("课件A (1).pptx", singleSpec.files().getFirst().targetPath());
+
+            // Multiple selected files preserve relative paths under a conflict-free folder root.
+            await(actions.downloadAuthorized(PEER, source, manifest, Set.of("章节1/课件B.pptx", "说明.txt")));
+            var multiSpec = node.transfers.downloads.getLast();
+            assertEquals(downloads.resolve("课程资料"), multiSpec.destinationRoot());
+            assertFalse(multiSpec.createDirectories());
+            assertEquals(2, multiSpec.files().size());
+            assertTrue(multiSpec.files().stream().anyMatch(f -> f.remotePath().equals("章节1/课件B.pptx")));
+            assertTrue(multiSpec.files().stream().anyMatch(f -> f.remotePath().equals("说明.txt")));
+        }
+    }
 }
